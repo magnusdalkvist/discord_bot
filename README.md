@@ -6,7 +6,6 @@ A self-hosted Discord bot for hanging out in voice channels:
 - **Entrance sounds**: a sound or a spoken greeting when you join voice, and a spoken message when you leave
 - **Text-to-speech**: make the bot talk with any [Fish Audio](https://fish.audio) voice, with multiple voices, pauses, sound effects, repeats and layers in one message
 - **Movie nights**: collect suggestions, vote with a poll, create a Discord event, and rate the movie afterwards
-- **Votes**: vote-kick someone from voice, or vote to add or remove a role
 - **Join notifications**: get a DM when a friend joins voice
 
 One bot can run on any number of servers. Every server has its own sounds, voices, movie list and settings.
@@ -23,10 +22,10 @@ You need [Docker](https://docs.docker.com/get-docker/) (with Compose) and a Disc
 4. Invite the bot to your server with this link. Replace `YOUR_APPLICATION_ID` with your application ID:
 
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=562958966025216
+   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot+applications.commands&permissions=562958680812544
    ```
 
-   That asks for: View Channels, Send Messages, Embed Links, Read Message History, Send Polls, Connect, Speak (voice), Manage Messages (`/clear`), Move Members (`/votekick`), Manage Roles (`/voterole`), Manage Nicknames (`/nick`; also drag the bot's role above the members it should rename) and Manage Events (movie nights). Leave out what you won't use.
+   That asks for: View Channels, Send Messages, Embed Links, Read Message History, Send Polls, Connect, Speak (voice), Manage Messages (`/clear`), Manage Nicknames (`/nick`; also drag the bot's role above the members it should rename) and Manage Events (movie nights). Leave out what you won't use.
 
 ### 2. Configure
 
@@ -69,7 +68,6 @@ Members with **Manage Server** can use `/settings`. So can the bot's owners on e
 |---|---|
 | `/settings show` | Show the current settings |
 | `/settings role feature:<tts / soundboard> role:<role>` | Only members with this role (and admins) can use TTS or the soundboard. Leave the role empty to allow everyone (the default). |
-| `/settings role feature:voterole role:<role>` | The role `/voterole` adds and removes. `/voterole` is off until this is set. |
 | `/settings autojoin enabled:<true/false>` | Join voice whenever someone does, not only to play something. Off by default. |
 | `/settings movie-location location:<text>` | The location shown on movie night events |
 | `/settings ban` / `/settings unban` | Stop someone from using TTS or the soundboard, admins included |
@@ -89,8 +87,6 @@ Members with **Manage Server** can use `/settings`. So can the bot's owners on e
 | `/tts add` / `/tts remove-voice` | Add a Fish Audio voice to this server's list, or remove one |
 | `/tts entrance` / `/tts leave` / `/tts clear` | A spoken greeting when you join (replaces your entrance sound) or a message when you leave |
 | `/movienight suggest / vote / start / rate / history / undo` | Movie nights |
-| `/votekick` | Vote to disconnect someone from your voice channel (60% of the channel) |
-| `/voterole` | Vote to add or remove the configured role from someone |
 | `/notify subscribe / unsubscribe / list` | Get a DM when someone joins voice |
 | `/clear` | Delete the bot's messages in a channel |
 | `/nick`, right-click → **Change nickname** | Change someone's nickname. Open to everyone, so members can rename each other even with the same role. The bot needs Manage Nicknames and a role above everyone it should rename (it can never rename the server owner). |
@@ -137,7 +133,7 @@ All audio is stored as Ogg/Opus, the format Discord streams. Playback needs no t
 
 ## Upgrading from the single-server version
 
-Older versions kept sounds in `sounds/`, the voice list in `data/voices.json`, movie nights in a JSON blob, and roles in `.env` (`TTS_ROLE_ID`, `SOUNDBOARD_ROLE_ID`, `TOGGLE_ROLE_ID`). On the first start, the bot imports all of it into the database for the server the old data belongs to. Steps:
+Older versions kept sounds in `sounds/`, the voice list in `data/voices.json`, movie nights in a JSON blob, and roles in `.env` (`TTS_ROLE_ID`, `SOUNDBOARD_ROLE_ID`). On the first start, the bot imports all of it into the database for the server the old data belongs to. Steps:
 
 1. Back up `data/` and `sounds/`.
 2. Make `sounds/` visible to the container. Add `- ./sounds:/app/sounds:ro` under `volumes` in `docker-compose.override.yml`.

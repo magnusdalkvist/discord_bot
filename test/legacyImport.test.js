@@ -16,7 +16,7 @@ fs.mkdirSync(soundsDir);
 process.env.DATA_DIR = dataDir;
 process.env.DB_PATH = path.join(dataDir, "bot.db");
 process.env.LEGACY_SOUNDS_DIR = soundsDir;
-process.env.TOGGLE_ROLE_ID = "role-vote";
+process.env.SOUNDBOARD_ROLE_ID = "role-sb";
 process.env.TTS_ROLE_ID = "";
 delete process.env.LEGACY_GUILD_ID;
 
@@ -85,7 +85,7 @@ test("imports an old install into the database", async () => {
 
   const settings = db.prepare("SELECT * FROM guild_settings WHERE guild_id = ?").get(GUILD);
   assert.equal(settings.auto_join, 1);
-  assert.equal(settings.vote_role_id, "role-vote");
+  assert.equal(settings.soundboard_role_id, "role-sb");
   assert.equal(settings.tts_role_id, null);
 
   assert.ok(!fs.existsSync(path.join(dataDir, "tts-cache", "old.mp3")));

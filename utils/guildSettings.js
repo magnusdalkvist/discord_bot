@@ -6,7 +6,6 @@ const db = require("./db");
 const DEFAULTS = {
   ttsRoleId: null,
   soundboardRoleId: null,
-  voteRoleId: null,
   autoJoin: false,
   movieLocation: null,
 };
@@ -14,7 +13,6 @@ const DEFAULTS = {
 const COLUMNS = {
   ttsRoleId: "tts_role_id",
   soundboardRoleId: "soundboard_role_id",
-  voteRoleId: "vote_role_id",
   autoJoin: "auto_join",
   movieLocation: "movie_location",
 };
@@ -37,7 +35,6 @@ function getSettings(guildId) {
     ? {
         ttsRoleId: row.tts_role_id,
         soundboardRoleId: row.soundboard_role_id,
-        voteRoleId: row.vote_role_id,
         autoJoin: row.auto_join === 1,
         movieLocation: row.movie_location,
       }

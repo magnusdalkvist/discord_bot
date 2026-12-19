@@ -12,7 +12,7 @@ const { CACHE_DIR } = require("./tts");
 //   - sounds/*.mp3 (shared soundboard)      -> sounds table, converted to Opus
 //   - data/voices.json (TTS voice list)      -> voices table
 //   - the "movienight" JSON blob in kv_store -> movies / movie_nights / movie_polls
-//   - TTS_ROLE_ID / SOUNDBOARD_ROLE_ID / TOGGLE_ROLE_ID -> guild_settings
+//   - TTS_ROLE_ID / SOUNDBOARD_ROLE_ID -> guild_settings
 //   - entrance_sounds (by file name)         -> entrance_sound (by sound id)
 // Everything goes to one server: LEGACY_GUILD_ID, or the only server found in the
 // old data. Each step runs once; a fresh install has nothing to import.
@@ -58,7 +58,6 @@ function importSettings(guildId) {
     autoJoin: true,
     ttsRoleId: process.env.TTS_ROLE_ID || null,
     soundboardRoleId: process.env.SOUNDBOARD_ROLE_ID || null,
-    voteRoleId: process.env.TOGGLE_ROLE_ID || null,
   });
   markDone("settings");
   console.log(`Legacy import: settings for server ${guildId} (roles from .env, auto-join on)`);

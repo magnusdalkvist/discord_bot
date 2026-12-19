@@ -12,7 +12,6 @@ const { isBotOwner } = require("../../utils/owners");
 const ROLE_SETTINGS = {
   tts: { key: "ttsRoleId", label: "TTS" },
   soundboard: { key: "soundboardRoleId", label: "Soundboard" },
-  voterole: { key: "voteRoleId", label: "/voterole" },
 };
 const BAN_FEATURES = [
   { name: "TTS", value: "tts" },
@@ -40,7 +39,6 @@ const data = new SlashCommandBuilder()
           .addChoices(
             { name: "TTS: needed to use text-to-speech", value: "tts" },
             { name: "Soundboard: needed to play and upload sounds", value: "soundboard" },
-            { name: "Vote role: the role /voterole adds and removes", value: "voterole" },
           ),
       )
       .addRoleOption((opt) => opt.setName("role").setDescription("The role (empty = clear it)")),
@@ -87,7 +85,6 @@ function showSettings(interaction) {
     .addFields(
       { name: "TTS role", value: role(settings.ttsRoleId), inline: true },
       { name: "Soundboard role", value: role(settings.soundboardRoleId), inline: true },
-      { name: "Vote role", value: settings.voteRoleId ? `<@&${settings.voteRoleId}>` : "not set", inline: true },
       { name: "Auto-join voice", value: settings.autoJoin ? "on" : "off", inline: true },
       { name: "Movie night location", value: settings.movieLocation || "Movie Night (default)", inline: true },
       {
@@ -114,13 +111,7 @@ module.exports = {
         const { key, label } = ROLE_SETTINGS[interaction.options.getString("feature")];
         const role = interaction.options.getRole("role");
         if (role?.id === guildId) return interaction.reply(ephemeral("Leave the role empty instead of @everyone."));
-        if (key === "voteRoleId" && role && (role.managed || !role.editable)) {
-          return interaction.reply(ephemeral(`I can't add or remove ${role}: it's managed or above my role.`));
-        }
         updateSettings(guildId, { [key]: role?.id ?? null });
-        if (key === "voteRoleId") {
-          return interaction.reply(ephemeral(role ? `✅ /voterole now toggles ${role}.` : "✅ /voterole is off."));
-        }
         return interaction.reply(
           ephemeral(role ? `✅ ${label} now needs ${role}.` : `✅ Everyone can use ${label} now.`),
         );

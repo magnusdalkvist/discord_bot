@@ -131,6 +131,11 @@ const MIGRATIONS = [
   );
   CREATE INDEX movie_nights_by_guild ON movie_nights (guild_id, start_time);
   `,
+
+  // 3: /votekick and /voterole were removed
+  `
+  ALTER TABLE guild_settings DROP COLUMN vote_role_id;
+  `,
 ];
 
 function migrate() {
