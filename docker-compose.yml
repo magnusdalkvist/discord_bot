@@ -1,0 +1,16 @@
+services:
+  discord-bot:
+    build: .
+    container_name: discord-bot
+    restart: unless-stopped
+    # Passes Docker's stop signal on to the bot so it can leave voice cleanly
+    init: true
+    env_file:
+      - .env
+    volumes:
+      # Database, sounds and the TTS cache: back this folder up
+      - ./data:/app/data
+
+# Machine-specific additions (extra volumes, networks, ...) go in
+# docker-compose.override.yml, which `docker compose` picks up automatically and
+# git ignores.

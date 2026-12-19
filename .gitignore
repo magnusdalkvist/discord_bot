@@ -1,0 +1,9 @@
+node_modules
+.env
+data
+# Old versions kept sounds here; they're imported into data/ now
+sounds
+# Machine-specific compose additions
+docker-compose.override.yml
+# Your own additions for one server (see index.js)
+local
