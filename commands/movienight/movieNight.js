@@ -207,6 +207,7 @@ const data = new SlashCommandBuilder()
   )
   .addSubcommand((sub) => sub.setName("undo").setDescription("Undo the last suggestion you made"))
   .addSubcommand((sub) => sub.setName("history").setDescription("Show last watched movies and our ratings"))
+  .addSubcommand((sub) => sub.setName("top").setDescription("Our best rated movies of all time, and who picks best"))
   .addSubcommand((sub) =>
     sub.setName("rate").setDescription("Create a rating poll for the most recent night that has no rating yet"),
   );
@@ -343,6 +344,29 @@ async function handleHistory(interaction) {
   await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
 }
 
+async function handleTop(interaction) {
+  const top = store.topRated(interaction.guildId, 10);
+  if (top.length === 0) return interaction.reply(ephemeral("No rated movies yet. Rate one with `/movienight rate`."));
+  const medal = (i) => ["🥇", "🥈", "🥉"][i] ?? `${i + 1}.`;
+  const pickers = store
+    .suggesterAverages(interaction.guildId)
+    .slice(0, 5)
+    .map((p, i) => `${medal(i)} <@${p.userId}> · ${p.avg.toFixed(1)}/10 over ${p.n} ${p.n === 1 ? "movie" : "movies"}`);
+  const embed = new EmbedBuilder()
+    .setTitle("🏆 Our best movies")
+    .setDescription(
+      top
+        .map(
+          (n, i) =>
+            `${medal(i)} [**${n.title}**](https://www.imdb.com/title/${n.imdbId}/) · ` +
+            `${Number(n.ratingScore).toFixed(1)}/10 (${n.ratingVotes} votes)`,
+        )
+        .join("\n"),
+    )
+    .addFields({ name: "🎯 Best pickers (average rating)", value: pickers.join("\n") || "Nobody yet" });
+  await interaction.reply({ embeds: [embed], allowedMentions: { parse: [] } });
+}
+
 async function handleRate(interaction) {
   const night = store.latestUnrated(interaction.guildId);
   if (!night) return interaction.reply(ephemeral("No night without a rating found."));
@@ -375,6 +399,7 @@ const HANDLERS = {
   start: handleStart,
   suggest: handleSuggest,
   history: handleHistory,
+  top: handleTop,
   rate: handleRate,
   undo: handleUndo,
 };
@@ -382,6 +407,7 @@ const HANDLERS = {
 module.exports = {
   data,
   restoreRatingPolls,
+  fetchByImdbId,
   async execute(interaction) {
     const sub = interaction.options.getSubcommand();
     if (["start", "suggest"].includes(sub) && !tmdbApiKey) {

@@ -27,6 +27,7 @@ const { requireFeature, hasPermission } = require("../../utils/featureRoles");
 const { playSound, VoiceError } = require("../../utils/voiceManager");
 const { setEntranceSound } = require("../../utils/entranceSounds");
 const sounds = require("../../utils/sounds");
+const { recordPlay } = require("../../utils/activity");
 const { soundMaxMb, soundMaxSeconds } = require("../../config");
 
 const ROWS = 3;
@@ -39,6 +40,16 @@ const data = new SlashCommandBuilder()
   .setDescription("Soundboard commands")
   .setContexts(InteractionContextType.Guild)
   .addSubcommand((sub) => sub.setName("show").setDescription("Show the soundboard"))
+  .addSubcommand((sub) => sub.setName("favorites").setDescription("Show your favourite sounds"))
+  .addSubcommand((sub) =>
+    sub
+      .setName("favorite")
+      .setDescription("Add a sound to your favourites, or remove it")
+      .addStringOption((opt) =>
+        opt.setName("sound").setDescription("The sound").setRequired(true).setAutocomplete(true),
+      ),
+  )
+  .addSubcommand((sub) => sub.setName("random").setDescription("Play a random sound"))
   .addSubcommand((sub) => sub.setName("upload").setDescription("Upload a sound"))
   .addSubcommand((sub) => sub.setName("entrance").setDescription("Pick a sound to play when you join voice"))
   .addSubcommand((sub) =>
@@ -52,29 +63,37 @@ const data = new SlashCommandBuilder()
 
 const canManage = (member) => hasPermission(member, PermissionFlagsBits.ManageGuild);
 
+const TITLES = { play: "# Soundboard", fav: "# Your favourites", entrance: "# Select Entrance Sound" };
+const EMPTY = {
+  play: "No sounds yet. Add one with `/soundboard upload`.",
+  fav: "No favourites yet. Add some with `/soundboard favorite`.",
+  entrance: "No sounds yet. Add one with `/soundboard upload`.",
+};
+
+const soundsFor = (guildId, mode, userId) =>
+  mode === "fav" ? sounds.listFavorites(guildId, userId) : sounds.listSounds(guildId);
+
 /**
  * A page of sound buttons.
- * @param {"play"|"entrance"} mode
+ * @param {"play"|"fav"|"entrance"} mode - fav: the favourites of `userId`
  */
-function renderPage(guildId, mode, page = 1) {
-  const all = sounds.listSounds(guildId);
+function renderPage(guildId, mode, page = 1, userId = null) {
+  const all = soundsFor(guildId, mode, userId);
   const totalPages = Math.max(1, Math.ceil(all.length / PER_PAGE));
   page = Math.max(1, Math.min(Number(page) || 1, totalPages));
   const onPage = all.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
   const container = new ContainerBuilder().addTextDisplayComponents(
-    new TextDisplayBuilder({ content: mode === "play" ? "# Soundboard" : "# Select Entrance Sound" }),
+    new TextDisplayBuilder({ content: TITLES[mode] }),
   );
   if (onPage.length === 0) {
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder({ content: "No sounds yet. Add one with `/soundboard upload`." }),
-    );
+    container.addTextDisplayComponents(new TextDisplayBuilder({ content: EMPTY[mode] }));
   } else {
     container.addSeparatorComponents(new SeparatorBuilder({ spacing: SeparatorSpacingSize.Small, divider: false }));
     for (let row = 0; row < ROWS; row++) {
       const buttons = onPage.slice(row * COLUMNS, (row + 1) * COLUMNS).map((sound) =>
         new ButtonBuilder()
-          .setCustomId(`sb:${mode}:${sound.id}`)
+          .setCustomId(`sb:${mode === "entrance" ? "entrance" : "play"}:${sound.id}`)
           .setLabel(sound.name)
           .setStyle(ButtonStyle.Secondary),
       );
@@ -94,6 +113,15 @@ function renderPage(guildId, mode, page = 1) {
     pageButton(page, `${page} / ${totalPages}`, "now", false),
     pageButton(page + 1, "→", "next", page === totalPages),
   );
+  if (mode !== "entrance") {
+    pagination.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`sb:random:${mode}`)
+        .setEmoji("🎲")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(all.length === 0),
+    );
+  }
 
   return { components: [container, pagination], flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral] };
 }
@@ -215,29 +243,55 @@ async function handleDelete(interaction) {
   await interaction.reply(ephemeral(`🗑️ Deleted "${sound.name}".`));
 }
 
-// Buttons: sb:play:<id>, sb:entrance:<id>, sb:page:<mode>:<page>:<which>
+/**
+ * Play a sound in the member's voice channel and log it.
+ * @returns {string|null} what went wrong, for the user, or null
+ */
+function playFor(interaction, sound) {
+  const voiceChannel = interaction.member?.voice?.channel;
+  if (!voiceChannel) return "You need to be in a voice channel to play sounds!";
+  try {
+    playSound(voiceChannel, sound.file, true);
+  } catch (error) {
+    if (error instanceof VoiceError) return error.message;
+    throw error;
+  }
+  recordPlay(
+    { guildId: interaction.guildId, userId: interaction.user.id, kind: "sound", sound },
+    { label: sound.name, seconds: sound.duration },
+  );
+  return null;
+}
+
+const pickRandom = (list) => list[Math.floor(Math.random() * list.length)];
+const MODES = ["play", "fav", "entrance"];
+
+// Buttons: sb:play:<id>, sb:entrance:<id>, sb:random:<mode>, sb:page:<mode>:<page>:<which>
 async function handleButton(interaction, [action, arg, page]) {
   const guildId = interaction.guildId;
   if (action === "page") {
-    return interaction.update(renderPage(guildId, arg === "entrance" ? "entrance" : "play", page));
+    const mode = MODES.includes(arg) ? arg : "play";
+    return interaction.update(renderPage(guildId, mode, page, interaction.user.id));
   }
 
   // An old soundboard message keeps working after the role is removed, so check again
   if (!(await requireFeature(interaction, "soundboard"))) return;
+
+  if (action === "random") {
+    const sound = pickRandom(soundsFor(guildId, arg === "fav" ? "fav" : "play", interaction.user.id));
+    if (!sound) return interaction.reply(ephemeral("There are no sounds to pick from."));
+    const problem = playFor(interaction, sound);
+    // The name shows in the bot's status; the panel stays as it is
+    return problem ? interaction.reply(ephemeral(problem)) : interaction.deferUpdate();
+  }
+
   const sound = sounds.getSound(guildId, arg);
   if (!sound) return interaction.reply(ephemeral("That sound was deleted."));
 
   if (action === "play") {
-    const voiceChannel = interaction.member?.voice?.channel;
-    if (!voiceChannel) return interaction.reply(ephemeral("You need to be in a voice channel to play sounds!"));
-    try {
-      playSound(voiceChannel, sound.file, true);
-    } catch (error) {
-      if (error instanceof VoiceError) return interaction.reply(ephemeral(error.message));
-      throw error;
-    }
+    const problem = playFor(interaction, sound);
     // Nothing on the message changes
-    return interaction.deferUpdate();
+    return problem ? interaction.reply(ephemeral(problem)) : interaction.deferUpdate();
   }
 
   if (action === "entrance") {
@@ -252,9 +306,20 @@ module.exports = {
   data,
   async autocomplete(interaction) {
     const { guildId, user, member } = interaction;
+    const query = interaction.options.getFocused();
+    if (interaction.options.getSubcommand() === "favorite") {
+      // Favourites first, marked with a star
+      const favs = new Set(sounds.listFavorites(guildId, user.id).map((s) => s.id));
+      const choices = sounds
+        .suggestSounds(guildId, query, () => true)
+        .map((c) => ({ ...c, fav: favs.has(Number(c.value)) }))
+        .sort((a, b) => b.fav - a.fav)
+        .map(({ name, value, fav }) => ({ name: fav ? `⭐ ${name}` : name, value }));
+      return interaction.respond(choices);
+    }
     const mayDeleteAll = canManage(member);
     await interaction.respond(
-      sounds.suggestSounds(guildId, interaction.options.getFocused(), (s) => mayDeleteAll || s.uploadedBy === user.id),
+      sounds.suggestSounds(guildId, query, (s) => mayDeleteAll || s.uploadedBy === user.id),
     );
   },
   components: { sb: handleButton },
@@ -267,6 +332,26 @@ module.exports = {
         return interaction.showModal(uploadModal());
       case "show":
         return interaction.reply(renderPage(interaction.guildId, "play", 1));
+      case "favorites":
+        return interaction.reply(renderPage(interaction.guildId, "fav", 1, interaction.user.id));
+      case "favorite": {
+        const sound = sounds.getSound(interaction.guildId, interaction.options.getString("sound"));
+        if (!sound) return interaction.reply(ephemeral("That sound doesn't exist. Pick one from the list."));
+        const added = sounds.toggleFavorite(interaction.guildId, interaction.user.id, sound.id);
+        return interaction.reply(
+          ephemeral(
+            added
+              ? `⭐ Added **${sound.name}** to your favourites. See them with \`/soundboard favorites\`.`
+              : `Removed **${sound.name}** from your favourites.`,
+          ),
+        );
+      }
+      case "random": {
+        const sound = pickRandom(sounds.listSounds(interaction.guildId));
+        if (!sound) return interaction.reply(ephemeral("No sounds yet. Add one with `/soundboard upload`."));
+        const problem = playFor(interaction, sound);
+        return interaction.reply(ephemeral(problem ?? `🎲 Playing **${sound.name}**`));
+      }
       case "entrance":
         return interaction.reply(renderPage(interaction.guildId, "entrance", 1));
       case "delete":

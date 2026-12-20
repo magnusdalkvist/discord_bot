@@ -331,6 +331,18 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
 }
 
 /**
+ * Every voice a parsed message speaks in, including [voice] switches, layers
+ * and multi-speaker lines. "" stands for Fish's default voice.
+ * @returns {string[]}
+ */
+function voicesUsed(parts) {
+  const ids = leafParts(parts)
+    .filter((p) => p.text !== undefined)
+    .flatMap((p) => [].concat(p.voiceArg ?? ""));
+  return [...new Set(ids.map((id) => id || ""))];
+}
+
+/**
  * Render a user's entrance/leave template ({name} etc.) and turn it into one mp3,
  * with the same tags as /tts say. The user's /tts voice is the starting voice.
  * @returns {Promise<string>} Path to the mp3 file
@@ -344,6 +356,7 @@ async function generateScriptAudio(template, member, guildId) {
 
 module.exports = {
   parseVoiceTags,
+  voicesUsed,
   generateScriptAudio,
   MAX_SCRIPT_LENGTH,
 };

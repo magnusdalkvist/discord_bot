@@ -6,6 +6,7 @@ const db = require("./utils/db");
 const { loadCommands } = require("./utils/loadCommands");
 const { importLegacyData } = require("./utils/legacyImport");
 const { disconnectAll } = require("./utils/voiceManager");
+const { touchHeartbeat, backfillPlayVoices } = require("./utils/activity");
 
 if (!token) {
   console.error("ERROR: the bot token is missing. Copy example.env to .env and set TOKEN.");
@@ -35,12 +36,17 @@ function startLocal() {
 async function main() {
   // Data from older versions of the bot (files, .env roles), once
   await importLegacyData();
+  try {
+    backfillPlayVoices();
+  } catch (error) {
+    console.error("Error working out the voices of earlier TTS messages:", error);
+  }
 
   const commands = loadCommands();
   require("./events/interactionCreate")(client, commands);
   require("./events/voiceStateUpdate")(client);
   require("./events/scheduledEvents")(client);
-  require("./events/ready")(client);
+  require("./events/ready")(client, commands);
 
   const local = startLocal();
 
@@ -51,6 +57,11 @@ async function main() {
     stopping = true;
     console.log(`${signal} received, shutting down`);
     disconnectAll();
+    try {
+      touchHeartbeat();
+    } catch {
+      // The database may already be closed
+    }
     await Promise.resolve(local?.stop?.()).catch(() => {});
     await Promise.resolve(client.destroy()).catch(() => {});
     db.close();

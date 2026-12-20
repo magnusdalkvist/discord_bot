@@ -49,6 +49,16 @@ const stmts = {
   setRating: db.prepare(
     "UPDATE movie_nights SET rating_score = ?, rating_votes = ?, rating_poll_ends_at = NULL WHERE event_id = ?",
   ),
+  // The movie night going on right now, on any server (for the bot's status)
+  active: db.prepare("SELECT * FROM movie_nights WHERE status = 'started' ORDER BY start_time DESC LIMIT 1"),
+  watchedCount: db.prepare("SELECT COUNT(*) AS n FROM movie_nights WHERE status != 'scheduled'"),
+  topRated: db.prepare(
+    "SELECT * FROM movie_nights WHERE guild_id = ? AND rating_votes > 0 ORDER BY rating_score DESC, rating_votes DESC LIMIT ?",
+  ),
+  suggesterAverages: db.prepare(
+    "SELECT suggested_by, AVG(rating_score) AS avg, COUNT(*) AS n FROM movie_nights " +
+      "WHERE guild_id = ? AND rating_votes > 0 AND suggested_by IS NOT NULL GROUP BY suggested_by ORDER BY avg DESC",
+  ),
   openRatingPolls: db.prepare(
     "SELECT * FROM movie_nights WHERE rating_poll_ends_at IS NOT NULL AND rating_votes IS NULL",
   ),
@@ -130,6 +140,15 @@ module.exports = {
     stmts.setRating.run(score, votes, night.eventId);
     stmts.markWatched.run(night.guildId, night.imdbId);
   }),
+  /** @returns {Night|undefined} a movie night that's on right now, on any server */
+  activeNight: () => toNight(stmts.active.get()),
+  /** Movie nights that happened, on all servers */
+  watchedCount: () => stmts.watchedCount.get().n,
+  /** @returns {Night[]} best rated first */
+  topRated: (guildId, limit = 10) => stmts.topRated.all(guildId, limit).map(toNight),
+  /** @returns {{userId: string, avg: number, n: number}[]} average rating of each person's picks */
+  suggesterAverages: (guildId) =>
+    stmts.suggesterAverages.all(guildId).map((r) => ({ userId: r.suggested_by, avg: r.avg, n: r.n })),
   /** Rating polls that still have to be counted (e.g. after a restart) @returns {Night[]} */
   openRatingPolls: () => stmts.openRatingPolls.all().map(toNight),
 };

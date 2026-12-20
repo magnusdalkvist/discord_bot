@@ -5,7 +5,12 @@ const {
   PermissionFlagsBits,
   InteractionContextType,
 } = require("discord.js");
-const { getSettings, updateSettings, ban, unban, listBans } = require("../../utils/guildSettings");
+const { getSettings, getTimezone, updateSettings, ban, unban, listBans } = require("../../utils/guildSettings");
+const { isValidTimeZone, localParts } = require("../../utils/time");
+const { defaultTimezone } = require("../../config");
+
+// All IANA zone names Node knows, for autocomplete
+const TIME_ZONES = Intl.supportedValuesOf("timeZone");
 const { hasPermission } = require("../../utils/featureRoles");
 const { isBotOwner } = require("../../utils/owners");
 
@@ -59,6 +64,18 @@ const data = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub
+      .setName("timezone")
+      .setDescription("The time zone for scheduled sounds, /stats and /wrapped")
+      .addStringOption((opt) =>
+        opt
+          .setName("zone")
+          .setDescription("e.g. Europe/Copenhagen (empty = the bot's default)")
+          .setAutocomplete(true)
+          .setMaxLength(64),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
       .setName("ban")
       .setDescription("Stop someone from using a feature (admins included)")
       .addUserOption((opt) => opt.setName("user").setDescription("Who").setRequired(true))
@@ -88,6 +105,11 @@ function showSettings(interaction) {
       { name: "Auto-join voice", value: settings.autoJoin ? "on" : "off", inline: true },
       { name: "Movie night location", value: settings.movieLocation || "Movie Night (default)", inline: true },
       {
+        name: "Time zone",
+        value: settings.timezone || `${defaultTimezone} (default)`,
+        inline: true,
+      },
+      {
         name: "Bans",
         value: bans.length ? bans.map((b) => `<@${b.userId}>: ${b.feature}`).join("\n").slice(0, 1024) : "none",
       },
@@ -98,6 +120,14 @@ function showSettings(interaction) {
 
 module.exports = {
   data,
+  async autocomplete(interaction) {
+    const q = interaction.options.getFocused().toLowerCase().replace(/\s+/g, "_");
+    await interaction.respond(
+      TIME_ZONES.filter((z) => z.toLowerCase().includes(q))
+        .slice(0, 25)
+        .map((z) => ({ name: z, value: z })),
+    );
+  },
   async execute(interaction) {
     const guildId = interaction.guildId;
     if (!hasPermission(interaction.member, PermissionFlagsBits.ManageGuild) && !isBotOwner(interaction.user.id)) {
@@ -133,6 +163,16 @@ module.exports = {
         const location = interaction.options.getString("location")?.trim() || null;
         updateSettings(guildId, { movieLocation: location });
         return interaction.reply(ephemeral(`✅ Movie night location: **${location || "Movie Night"}**`));
+      }
+
+      case "timezone": {
+        const zone = interaction.options.getString("zone")?.trim() || null;
+        if (zone && !isValidTimeZone(zone)) {
+          return interaction.reply(ephemeral(`"${zone}" isn't a time zone. Pick one from the list, e.g. Europe/Copenhagen.`));
+        }
+        updateSettings(guildId, { timezone: zone });
+        const now = localParts(Date.now(), getTimezone(guildId)).time;
+        return interaction.reply(ephemeral(`✅ Time zone: **${getTimezone(guildId)}** (it's ${now} there now).`));
       }
 
       case "ban":

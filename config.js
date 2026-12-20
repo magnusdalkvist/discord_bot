@@ -29,6 +29,10 @@ module.exports = {
   soundMaxMb: number(process.env.SOUND_MAX_MB, 10),
   soundLimitPerGuild: number(process.env.SOUND_LIMIT_PER_GUILD, 500),
 
+  // Time zone for scheduled sounds, "today" in /stats and the year of /wrapped,
+  // until a server sets its own with /settings timezone
+  defaultTimezone: process.env.TIMEZONE || "UTC",
+
   // Movie night (optional)
   tmdbApiKey: process.env.TMDB_API_KEY,
 

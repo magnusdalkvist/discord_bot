@@ -1,4 +1,5 @@
 const db = require("./db");
+const { defaultTimezone } = require("../config");
 
 // Per-server settings, changed by admins with /settings. Cached in memory;
 // every write goes through here so the cache stays right.
@@ -8,6 +9,7 @@ const DEFAULTS = {
   soundboardRoleId: null,
   autoJoin: false,
   movieLocation: null,
+  timezone: null,
 };
 
 const COLUMNS = {
@@ -15,6 +17,7 @@ const COLUMNS = {
   soundboardRoleId: "soundboard_role_id",
   autoJoin: "auto_join",
   movieLocation: "movie_location",
+  timezone: "timezone",
 };
 
 const getStmt = db.prepare("SELECT * FROM guild_settings WHERE guild_id = ?");
@@ -37,6 +40,7 @@ function getSettings(guildId) {
         soundboardRoleId: row.soundboard_role_id,
         autoJoin: row.auto_join === 1,
         movieLocation: row.movie_location,
+        timezone: row.timezone,
       }
     : { ...DEFAULTS };
   cache.set(guildId, settings);
@@ -70,4 +74,7 @@ const ban = (guildId, userId, feature) => banStmt.run(guildId, userId, feature).
 const unban = (guildId, userId, feature) => unbanStmt.run(guildId, userId, feature).changes > 0;
 const listBans = (guildId) => listBansStmt.all(guildId).map((r) => ({ userId: r.user_id, feature: r.feature }));
 
-module.exports = { getSettings, updateSettings, isBanned, ban, unban, listBans, FEATURES };
+/** The server's time zone, or the bot's default */
+const getTimezone = (guildId) => getSettings(guildId).timezone || defaultTimezone;
+
+module.exports = { getSettings, getTimezone, updateSettings, isBanned, ban, unban, listBans, FEATURES };

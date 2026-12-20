@@ -7,6 +7,9 @@ A self-hosted Discord bot for hanging out in voice channels:
 - **Text-to-speech**: make the bot talk with any [Fish Audio](https://fish.audio) voice, with multiple voices, pauses, sound effects, repeats and layers in one message
 - **Movie nights**: collect suggestions, vote with a poll, create a Discord event, and rate the movie afterwards
 - **Join notifications**: get a DM when a friend joins voice
+- **Stats and Wrapped**: top sounds, leaderboards, time in voice and a year in review
+- **Scheduled sounds**: play a sound or a TTS message at a set time
+- **Live status**: the bot's status shows the movie night that's on, or a few stats
 
 One bot can run on any number of servers. Every server has its own sounds, voices, movie list and settings.
 
@@ -70,6 +73,7 @@ Members with **Manage Server** can use `/settings`. So can the bot's owners on e
 | `/settings role feature:<tts / soundboard> role:<role>` | Only members with this role (and admins) can use TTS or the soundboard. Leave the role empty to allow everyone (the default). |
 | `/settings autojoin enabled:<true/false>` | Join voice whenever someone does, not only to play something. Off by default. |
 | `/settings movie-location location:<text>` | The location shown on movie night events |
+| `/settings timezone zone:<zone>` | The time zone for scheduled sounds, `/stats` and `/wrapped` (default: `TIMEZONE` in `.env`) |
 | `/settings ban` / `/settings unban` | Stop someone from using TTS or the soundboard, admins included |
 
 `/clear` only shows up for members with Manage Messages. `/settings` shows up for everyone (so the bot's owners can reach it) but only works for the people above. Server admins can change who sees a command under **Server Settings → Integrations**.
@@ -82,14 +86,27 @@ Members with **Manage Server** can use `/settings`. So can the bot's owners on e
 | `/soundboard upload` | Upload an audio or video file (default max 10 MB; anything over 60 s is cut) |
 | `/soundboard entrance` | Pick a sound that plays when you join voice |
 | `/soundboard delete` | Delete a sound you uploaded (members with Manage Server can delete any) |
-| `/tts say` | Say something in your voice channel. `save_as` also saves it to the soundboard. |
+| `/soundboard favorite` / `/soundboard favorites` | Star a sound (run it again to unstar it), and show a soundboard with only your favourites |
+| `/soundboard random` | Play a random sound. The soundboard also has a 🎲 button. |
+| `/schedule add / list / remove` | Play a sound or TTS message at a time of day: once, daily, on weekdays, on weekends or on one weekday. It plays in the voice channel with the most people, and only if someone is there. |
+| `/tts say` | Say something in your voice channel. `save_as` also saves it to the soundboard. The 🔁 **Replay** button under the message plays it again in your voice channel. |
 | `/tts voice` / `/tts voices` | Pick your voice, list voices and the tags you can use |
 | `/tts add` / `/tts remove-voice` | Add a Fish Audio voice to this server's list, or remove one |
 | `/tts entrance` / `/tts leave` / `/tts clear` | A spoken greeting when you join (replaces your entrance sound) or a message when you leave |
-| `/movienight suggest / vote / start / rate / history / undo` | Movie nights |
+| `/movienight suggest / vote / start / rate / history / top / undo` | Movie nights. `top` shows the best rated movies and who picks best. |
+| `/stats server / user / unplayed` | Top sounds and leaderboards (sounds played, TTS, time in voice) for today, the last 7 or 30 days, this year or all time, someone's own stats, and the sounds nobody plays |
+| `/wrapped me / server` | The year in review: time in voice, top sounds, favourite voices, busiest day, movie nights. Only shows up once there's a Wrapped (see below). |
 | `/notify subscribe / unsubscribe / list` | Get a DM when someone joins voice |
 | `/clear` | Delete the bot's messages in a channel |
 | `/nick`, right-click → **Change nickname** | Change someone's nickname. Open to everyone, so members can rename each other even with the same role. The bot needs Manage Nicknames and a role above everyone it should rename (it can never rename the server owner). |
+
+### Stats and status
+
+The bot keeps a log of what it plays (sounds, TTS, entrances, leave messages and scheduled sounds, plus who started each and which voices a TTS message used) and of how long people spend in which voice channel. The AFK channel doesn't count. `/stats` and `/wrapped` are made from this log, so they only cover the time since you started running this version. Movie nights count from the start.
+
+Wrapped is only made for a year that was tracked from (almost) the start: the log has to begin before 1 February. It comes out on 1 December. Until a server's first Wrapped is out, `/wrapped` isn't registered with Discord at all; the bot adds it by itself when the time comes. So if you start the bot in March 2027, the first Wrapped is for 2028, in December 2028.
+
+The bot's status shows **Watching …** during a movie night and otherwise rotates through a few stats. Discord doesn't let bots show a full Rich Presence card, and a bot has one status for all its servers.
 
 ### TTS tags
 
@@ -117,13 +134,14 @@ Settings that apply to the whole installation are in `.env` (see [`example.env`]
 | `TMDB_API_KEY` | Turns on movie nights ([free key](https://www.themoviedb.org/settings/api)) |
 | `SOUND_MAX_SECONDS`, `SOUND_MAX_MB`, `SOUND_LIMIT_PER_GUILD` | Soundboard upload limits |
 | `BOT_OWNER_IDS` | Extra users who may use `/settings` on every server (the application's owner always can) |
+| `TIMEZONE` | Default time zone for scheduled sounds, `/stats` "today" and `/wrapped`'s year, e.g. `Europe/Copenhagen` (default `UTC`). Servers can pick their own with `/settings timezone`. |
 | `DEV_GUILD_ID` | Register commands in one server only, so they show up instantly while developing |
 
 ## Data and backups
 
 Everything lives in `data/`:
 
-- `data/bot.db`: SQLite database with settings, sounds, voices, entrances, subscriptions and movie nights
+- `data/bot.db`: SQLite database with settings, sounds, voices, entrances, subscriptions, movie nights, schedules and the activity log
 - `data/sounds/<server id>/`: soundboard audio
 - `data/tts-cache/`: generated speech. It's safe to delete and is pruned automatically at 1 GB.
 
@@ -145,7 +163,7 @@ Auto-join stays on for that server. The role variables in `.env` are no longer u
 ## Development
 
 ```sh
-npm test                           # parser and migration tests (needs the dependencies installed)
+npm test                           # parser, migration, stats and scheduler tests (needs the dependencies installed)
 node deploy-commands.js --dry-run  # check every command builds
 ```
 

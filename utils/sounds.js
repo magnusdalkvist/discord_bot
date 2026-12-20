@@ -128,6 +128,26 @@ function deleteSound(guildId, id) {
   return true;
 }
 
+// Favourites: each person's own short list of sounds
+const favListStmt = db.prepare("SELECT sound_id FROM favorite_sounds WHERE guild_id = ? AND user_id = ?");
+const favAddStmt = db.prepare(
+  "INSERT OR IGNORE INTO favorite_sounds (guild_id, user_id, sound_id, created_at) VALUES (?, ?, ?, ?)",
+);
+const favRemoveStmt = db.prepare("DELETE FROM favorite_sounds WHERE guild_id = ? AND user_id = ? AND sound_id = ?");
+
+/** @returns {Sound[]} sorted by name */
+function listFavorites(guildId, userId) {
+  const ids = new Set(favListStmt.all(guildId, userId).map((r) => r.sound_id));
+  return listSounds(guildId).filter((s) => ids.has(s.id));
+}
+
+/** Add a sound to someone's favourites, or remove it if it's there. @returns {boolean} whether it's a favourite now */
+function toggleFavorite(guildId, userId, soundId) {
+  if (favRemoveStmt.run(guildId, userId, soundId).changes > 0) return false;
+  favAddStmt.run(guildId, userId, soundId, Date.now());
+  return true;
+}
+
 /** Autocomplete choices for a sound option (value = id) */
 function suggestSounds(guildId, query, filter = () => true) {
   const q = normName(query || "");
@@ -147,6 +167,8 @@ module.exports = {
   addSoundFromOpus,
   deleteSound,
   suggestSounds,
+  listFavorites,
+  toggleFavorite,
   SOUNDS_DIR,
   TMP_DIR,
   MAX_NAME_LENGTH,

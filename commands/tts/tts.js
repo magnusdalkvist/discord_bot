@@ -9,10 +9,10 @@ const {
   TextInputStyle,
   PermissionFlagsBits,
 } = require("discord.js");
-const { playSound, VoiceError } = require("../../utils/voiceManager");
 const { requireFeature, hasPermission } = require("../../utils/featureRoles");
 const sounds = require("../../utils/sounds");
-const { generateSequence, cleanText, renderTemplate, checkCooldown } = require("../../utils/tts");
+const { cleanText, renderTemplate, checkCooldown } = require("../../utils/tts");
+const { resolveVoices, generateAndPlay, recordTts, replayRow, handleReplay } = require("../../utils/ttsPlayback");
 const { parseVoiceTags, generateScriptAudio, MAX_SCRIPT_LENGTH } = require("../../utils/ttsScript");
 const {
   setEntranceTts,
@@ -29,7 +29,6 @@ const {
   removeVoice,
   validateVoiceName,
   fetchFishVoice,
-  lookupVoiceId,
   resolveVoiceInput,
   suggestVoices,
   getUserVoice,
@@ -158,69 +157,6 @@ function saveToSoundboard(interaction, audioPath, saveAs) {
   }
 }
 
-// Generate + play in the member's voice channel. Interaction must be deferred.
-// Returns the mp3 path on success (errors are reported via editReply).
-async function generateAndPlay(interaction, voiceChannel, parts, opts) {
-  let audioPath;
-  try {
-    audioPath = await generateSequence(parts, opts);
-  } catch (error) {
-    console.error("TTS generation error:", error);
-    await interaction.editReply("Couldn't generate speech right now. Try again later.");
-    return null;
-  }
-
-  try {
-    playSound(voiceChannel, audioPath, true);
-  } catch (error) {
-    if (!(error instanceof VoiceError)) console.error("TTS playback error:", error);
-    await interaction.editReply(
-      error instanceof VoiceError ? error.message : "Generated the speech but couldn't play it.",
-    );
-    return null;
-  }
-  return audioPath;
-}
-
-/**
- * Resolve the voice option and any [voice id] tags in the text (validated on Fish).
- * Replies with an error and returns null if something is wrong.
- * @returns {Promise<string|undefined|null>} starting voice id (undefined = server default)
- */
-async function resolveVoices(interaction, voiceInput, rawText) {
-  const guildId = interaction.guildId;
-  let startVoice;
-  try {
-    if (voiceInput) {
-      const voice = await resolveVoiceInput(guildId, voiceInput);
-      if (!voice) {
-        await interaction.reply(
-          ephemeral(`Unknown voice "${voiceInput}". Pick one from the list or paste a Fish voice id.`),
-        );
-        return null;
-      }
-      startVoice = voice.id;
-    } else {
-      startVoice = getUserVoice(guildId, interaction.user.id);
-      // Fetches the title of a custom voice so the transcript can show it
-      if (startVoice) await lookupVoiceId(guildId, startVoice).catch(() => null);
-    }
-
-    const inlineIds = [...rawText.matchAll(/\[\s*([0-9a-f]{32})\s*\]/gi)].map((m) => m[1]);
-    for (const id of new Set(inlineIds)) {
-      if (!(await lookupVoiceId(guildId, id))) {
-        await interaction.reply(ephemeral(`Fish doesn't know the voice id \`${id}\`.`));
-        return null;
-      }
-    }
-  } catch (error) {
-    console.error("Voice lookup error:", error);
-    await interaction.reply(ephemeral("Couldn't look up that voice on Fish right now. Try again."));
-    return null;
-  }
-  return startVoice;
-}
-
 async function handleSay(interaction) {
   const voiceChannel = interaction.member?.voice?.channel;
   if (!voiceChannel) {
@@ -264,9 +200,14 @@ async function handleSay(interaction) {
   });
   if (!audioPath) return;
 
+  const playId = recordTts(interaction, { startVoice, text: rawText, audioPath, parts: parsed.parts });
   let reply = parsed.transcript;
   if (saveAs) reply += saveToSoundboard(interaction, audioPath, saveAs);
-  await interaction.editReply(reply.slice(0, 2000));
+  await interaction.editReply({
+    content: reply.slice(0, 2000),
+    components: replayRow(playId),
+    allowedMentions: { parse: [] },
+  });
 }
 
 // Pre-generate a user's greeting/leave clips in their current voice
@@ -573,6 +514,7 @@ module.exports = {
     }
     await interaction.respond(suggestVoices(interaction.guildId, focused.value, { includeDefault: sub === "voice" }));
   },
+  components: { ttsreplay: handleReplay },
   modals: {
     async [ADD_VOICE_MODAL_ID](interaction) {
       if (!(await requireFeature(interaction, "tts"))) return;

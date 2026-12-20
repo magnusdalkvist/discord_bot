@@ -12,6 +12,8 @@ const { generateScriptAudio } = require("../utils/ttsScript");
 const { canUse } = require("../utils/featureRoles");
 const { getSettings } = require("../utils/guildSettings");
 const { scheduleNotification, cancelPendingNotification } = require("../utils/vcNotifications");
+const { getUserVoice } = require("../utils/ttsVoices");
+const { recordPlay, voiceMoved } = require("../utils/activity");
 
 // Give the joining user's client a moment to connect, so they hear the start
 const ENTRANCE_DELAY_MS = 1000;
@@ -23,11 +25,14 @@ const logVoiceError = (what, member, error) => {
 
 // A user has either a sound or a TTS greeting, never both. Null when nothing is
 // set or the member may no longer use it.
+// @returns {{file: Promise<string>, sound?: object, template?: string}|null}
 function entranceAudio(guildId, member) {
   const sound = getEntranceSound(guildId, member.user.id);
-  if (sound) return canUse(member, "soundboard", guildId) ? Promise.resolve(sound.file) : null;
+  if (sound) return canUse(member, "soundboard", guildId) ? { file: Promise.resolve(sound.file), sound } : null;
   const template = getEntranceTts(guildId, member.user.id);
-  if (template && canUse(member, "tts", guildId)) return generateScriptAudio(template, member, guildId);
+  if (template && canUse(member, "tts", guildId)) {
+    return { file: generateScriptAudio(template, member, guildId), template };
+  }
   return null;
 }
 
@@ -38,10 +43,23 @@ async function playEntrance(voiceChannel, member) {
   if (!audio) return;
   try {
     joinVoiceChannelForGuild(voiceChannel, true);
-    const [file] = await Promise.all([audio, new Promise((r) => setTimeout(r, ENTRANCE_DELAY_MS))]);
+    const [file] = await Promise.all([audio.file, new Promise((r) => setTimeout(r, ENTRANCE_DELAY_MS))]);
     // Don't play if the user already left/moved while TTS was generating
     if (member.voice.channelId !== voiceChannel.id) return;
     playSound(voiceChannel, file, false);
+    recordPlay(
+      {
+        guildId,
+        userId: member.user.id,
+        kind: "entrance",
+        sound: audio.sound,
+        voiceId: audio.template ? getUserVoice(guildId, member.user.id) : undefined,
+        text: audio.template,
+      },
+      audio.sound
+        ? { label: audio.sound.name, seconds: audio.sound.duration }
+        : { label: `${member.displayName}'s entrance` },
+    );
   } catch (error) {
     logVoiceError("entrance", member, error);
   }
@@ -59,7 +77,12 @@ async function playLeaveMessage(oldChannel, member) {
   try {
     const file = await generateScriptAudio(template, member, guildId);
     // The bot may have left or moved while generating
-    if (inChannel()) playSound(oldChannel, file, false);
+    if (!inChannel()) return;
+    playSound(oldChannel, file, false);
+    recordPlay(
+      { guildId, userId: member.user.id, kind: "leave", voiceId: getUserVoice(guildId, member.user.id), text: template },
+      { label: `${member.displayName} leaving` },
+    );
   } catch (error) {
     logVoiceError("leave message", member, error);
   }
@@ -81,6 +104,13 @@ module.exports = (client) => {
     const guild = newState.guild;
     const oldChannel = oldState.channel;
     const newChannel = newState.channel;
+
+    // Time in voice for /stats and /wrapped
+    try {
+      voiceMoved(guild.id, member.user.id, oldChannel, newChannel);
+    } catch (error) {
+      console.error("Error logging voice time:", error);
+    }
 
     if (!oldChannel && newChannel) {
       autoJoin(newChannel);

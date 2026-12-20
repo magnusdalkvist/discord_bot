@@ -1,5 +1,6 @@
 const { Events, GuildScheduledEventStatus } = require("discord.js");
 const store = require("../utils/movieNightStore");
+const presence = require("../utils/presence");
 
 // Movie night events: follow their status in Discord. Only events the bot
 // created (rows in movie_nights) are tracked.
@@ -16,6 +17,8 @@ module.exports = (client) => {
     else if (status === GuildScheduledEventStatus.Active) store.startNight(newEvent.id);
     // Rating happens with /movienight rate
     else if (status === GuildScheduledEventStatus.Completed) store.endNight(night);
+    // "Watching <movie>" in the bot's status
+    presence.update();
   });
 
   client.on(Events.GuildScheduledEventDelete, (event) => {

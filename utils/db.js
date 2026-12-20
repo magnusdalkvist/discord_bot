@@ -136,6 +136,79 @@ const MIGRATIONS = [
   `
   ALTER TABLE guild_settings DROP COLUMN vote_role_id;
   `,
+
+  // 4: activity log (/stats, /wrapped), favourites, scheduled sounds, time zone
+  `
+  -- Everything the bot played. sound_name is kept so deleted sounds still count.
+  -- kind: sound (soundboard), tts (/tts say, Speak), replay, entrance, leave, scheduled
+  CREATE TABLE plays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    user_id TEXT,
+    kind TEXT NOT NULL,
+    sound_id INTEGER,
+    sound_name TEXT,
+    voice_id TEXT,
+    text TEXT,
+    audio_file TEXT,
+    source_id INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX plays_by_time ON plays (guild_id, created_at);
+  CREATE INDEX plays_by_user ON plays (guild_id, user_id, created_at);
+
+  -- One row per stay in one voice channel; left_at is NULL while still there
+  CREATE TABLE voice_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    joined_at INTEGER NOT NULL,
+    left_at INTEGER
+  );
+  CREATE INDEX voice_sessions_by_time ON voice_sessions (guild_id, joined_at);
+  CREATE INDEX voice_sessions_open ON voice_sessions (guild_id, user_id) WHERE left_at IS NULL;
+
+  CREATE TABLE favorite_sounds (
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    sound_id INTEGER NOT NULL REFERENCES sounds(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id, sound_id)
+  );
+
+  -- A sound or TTS message played at a time of day (in the server's time zone).
+  -- days: once, daily, weekdays, weekends, or mon..sun; once_date for "once"
+  CREATE TABLE scheduled_sounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    created_by TEXT,
+    sound_id INTEGER REFERENCES sounds(id) ON DELETE CASCADE,
+    text TEXT,
+    voice_id TEXT,
+    time TEXT NOT NULL,
+    days TEXT NOT NULL,
+    once_date TEXT,
+    last_run TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX scheduled_sounds_by_guild ON scheduled_sounds (guild_id);
+
+  ALTER TABLE guild_settings ADD COLUMN timezone TEXT;
+  `,
+
+  // 5: every voice a TTS message used ([voice] tags too), not only the first
+  `
+  CREATE TABLE play_voices (
+    play_id INTEGER NOT NULL REFERENCES plays(id) ON DELETE CASCADE,
+    guild_id TEXT NOT NULL,
+    user_id TEXT,
+    voice_id TEXT NOT NULL, -- '' = Fish's default voice
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (play_id, voice_id)
+  );
+  CREATE INDEX play_voices_by_time ON play_voices (guild_id, created_at);
+  `,
 ];
 
 function migrate() {
