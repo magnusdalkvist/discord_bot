@@ -3,9 +3,13 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const db = require("./db");
 const { dataDir, soundMaxSeconds, soundLimitPerGuild } = require("../config");
-const { toOpus } = require("./audio");
+const { toOpus, audioSeconds } = require("./audio");
 
-// Each server has its own soundboard. Sounds are rows in the database; the audio
+// Each server has its own soundboard, plus a second board for clips saved from
+// /tts say. Both boards share one table (so ids, stats and buttons work the same)
+// and one set of names (so a [name] tag always means one sound).
+const BOARDS = ["sound", "tts"];
+// Sounds are rows in the database; the audio
 // is stored as Ogg/Opus in data/sounds/<guild>/<id>.ogg, so names never touch
 // the file system and a sound keeps its id when others are added or removed.
 
@@ -14,18 +18,21 @@ const TMP_DIR = path.join(dataDir, "tmp");
 const MAX_NAME_LENGTH = 32;
 
 const listStmt = db.prepare(
-  "SELECT id, name, file, duration, uploaded_by FROM sounds WHERE guild_id = ? ORDER BY name COLLATE NOCASE",
+  "SELECT id, name, file, duration, uploaded_by, board FROM sounds WHERE guild_id = ? ORDER BY name COLLATE NOCASE",
 );
 const insertStmt = db.prepare(
-  "INSERT INTO sounds (guild_id, name, file, duration, uploaded_by, created_at) VALUES (?, ?, '', ?, ?, ?)",
+  "INSERT INTO sounds (guild_id, name, file, duration, uploaded_by, board, created_at) VALUES (?, ?, '', ?, ?, ?, ?)",
 );
 const setFileStmt = db.prepare("UPDATE sounds SET file = ? WHERE id = ?");
 const deleteStmt = db.prepare("DELETE FROM sounds WHERE id = ? AND guild_id = ?");
-const countStmt = db.prepare("SELECT COUNT(*) AS n FROM sounds WHERE guild_id = ?");
+const countStmt = db.prepare("SELECT COUNT(*) AS n FROM sounds WHERE guild_id = ? AND board = ?");
 
-/** @typedef {{id: number, name: string, file: string, duration: number|null, uploadedBy: string|null}} Sound */
+/**
+ * @typedef {{id: number, name: string, file: string, duration: number|null, uploadedBy: string|null,
+ *   board: "sound"|"tts"}} Sound
+ */
 
-// guildId -> { list: Sound[], byId: Map, byName: Map }
+// guildId -> { list: Sound[] (both boards), byId: Map, byName: Map }
 const cache = new Map();
 
 const normName = (name) => name.toLowerCase().replace(/\s+/g, " ").trim();
@@ -39,6 +46,7 @@ function load(guildId) {
       file: path.join(SOUNDS_DIR, r.file),
       duration: r.duration,
       uploadedBy: r.uploaded_by,
+      board: r.board,
     }));
     entry = {
       list,
@@ -50,11 +58,15 @@ function load(guildId) {
   return entry;
 }
 
-/** @returns {Sound[]} sorted by name */
-const listSounds = (guildId) => load(guildId).list;
-/** @returns {Sound|undefined} */
+/**
+ * The sounds of one board, sorted by name.
+ * @param {"sound"|"tts"} [board] - the normal soundboard or saved TTS clips
+ * @returns {Sound[]}
+ */
+const listSounds = (guildId, board = "sound") => load(guildId).list.filter((s) => s.board === board);
+/** Any board. @returns {Sound|undefined} */
 const getSound = (guildId, id) => load(guildId).byId.get(Number(id));
-/** Case-insensitive exact name match. @returns {Sound|undefined} */
+/** Case-insensitive exact name match, any board. @returns {Sound|undefined} */
 const findSoundByName = (guildId, name) => load(guildId).byName.get(normName(name));
 
 /** @returns {string|null} what's wrong with the name, or null */
@@ -67,16 +79,22 @@ function validateSoundName(guildId, name) {
   return null;
 }
 
-function checkLimit(guildId) {
-  if (countStmt.get(guildId).n >= soundLimitPerGuild) {
-    return `This server has reached the limit of ${soundLimitPerGuild} sounds. Delete some first.`;
+/** Each board has its own limit. @returns {string|null} */
+function checkLimit(guildId, board = "sound") {
+  if (countStmt.get(guildId, board).n >= soundLimitPerGuild) {
+    return board === "tts"
+      ? `The TTS soundboard is full (${soundLimitPerGuild} clips). Delete some with \`/tts delete\` first.`
+      : `This server has reached the limit of ${soundLimitPerGuild} sounds. Delete some first.`;
   }
   return null;
 }
 
 // Insert the row first so the file can be named after its id
-function insertSound(guildId, name, { duration, uploadedBy }, writeFile) {
-  const id = Number(insertStmt.run(guildId, name.trim(), duration ?? null, uploadedBy ?? null, Date.now()).lastInsertRowid);
+function insertSound(guildId, name, { duration, uploadedBy, board = "sound" }, writeFile) {
+  if (!BOARDS.includes(board)) throw new Error(`Unknown board ${board}`);
+  const id = Number(
+    insertStmt.run(guildId, name.trim(), duration ?? null, uploadedBy ?? null, board, Date.now()).lastInsertRowid,
+  );
   const relative = path.join(guildId, `${id}.ogg`);
   try {
     fs.mkdirSync(path.join(SOUNDS_DIR, guildId), { recursive: true });
@@ -112,10 +130,12 @@ async function addSoundFromAudio(guildId, name, inputPath, { uploadedBy, maxSeco
 
 /**
  * Add an already converted Ogg/Opus file (e.g. a TTS clip) under a new name.
- * @returns {Sound}
+ * @param {{uploadedBy?: string, board?: "sound"|"tts"}} [opts]
+ * @returns {Promise<Sound>}
  */
-function addSoundFromOpus(guildId, name, oggPath, { uploadedBy } = {}) {
-  return insertSound(guildId, name, { uploadedBy }, (dest) => fs.copyFileSync(oggPath, dest));
+async function addSoundFromOpus(guildId, name, oggPath, { uploadedBy, board } = {}) {
+  const duration = await audioSeconds(oggPath).catch(() => null);
+  return insertSound(guildId, name, { uploadedBy, board, duration }, (dest) => fs.copyFileSync(oggPath, dest));
 }
 
 /** @returns {boolean} whether it existed */
@@ -149,9 +169,9 @@ function toggleFavorite(guildId, userId, soundId) {
 }
 
 /** Autocomplete choices for a sound option (value = id) */
-function suggestSounds(guildId, query, filter = () => true) {
+function suggestSounds(guildId, query, filter = () => true, board = "sound") {
   const q = normName(query || "");
-  return listSounds(guildId)
+  return listSounds(guildId, board)
     .filter((s) => filter(s) && (!q || normName(s.name).includes(q)))
     .slice(0, 25)
     .map((s) => ({ name: s.name, value: String(s.id) }));

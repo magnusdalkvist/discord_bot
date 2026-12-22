@@ -3,6 +3,9 @@ const {
   InteractionContextType,
   EmbedBuilder,
   MessageFlags,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ModalBuilder,
   LabelBuilder,
   TextInputBuilder,
@@ -11,9 +14,18 @@ const {
 } = require("discord.js");
 const { requireFeature, hasPermission } = require("../../utils/featureRoles");
 const sounds = require("../../utils/sounds");
-const { cleanText, renderTemplate, checkCooldown } = require("../../utils/tts");
-const { resolveVoices, generateAndPlay, recordTts, replayRow, handleReplay } = require("../../utils/ttsPlayback");
-const { parseVoiceTags, generateScriptAudio, MAX_SCRIPT_LENGTH } = require("../../utils/ttsScript");
+const freesound = require("../../utils/freesound");
+const { cleanText, renderTemplate, checkCooldown, generateSequence } = require("../../utils/tts");
+const { renderPage } = require("../soundboard/soundboard");
+const {
+  resolveVoices,
+  generateAndPlay,
+  generationProblem,
+  recordTts,
+  replayRow,
+  handleReplay,
+} = require("../../utils/ttsPlayback");
+const { parseVoiceTags, generateScriptAudio, sfxCredits, MAX_SCRIPT_LENGTH } = require("../../utils/ttsScript");
 const {
   setEntranceTts,
   clearEntrance,
@@ -63,7 +75,7 @@ const data = new SlashCommandBuilder()
       .addStringOption((opt) =>
         opt
           .setName("save_as")
-          .setDescription("Also save it to the soundboard under this name")
+          .setDescription("Save it to the TTS soundboard under this name instead of playing it")
           .setMaxLength(sounds.MAX_NAME_LENGTH),
       ),
   )
@@ -77,6 +89,15 @@ const data = new SlashCommandBuilder()
           .setDescription("Pick one or paste a Fish voice id")
           .setRequired(true)
           .setAutocomplete(true),
+      ),
+  )
+  .addSubcommand((sub) => sub.setName("soundboard").setDescription("Show the clips saved with /tts say save_as"))
+  .addSubcommand((sub) =>
+    sub
+      .setName("delete")
+      .setDescription("Delete a saved TTS clip (your own, or any if you can manage the server)")
+      .addStringOption((opt) =>
+        opt.setName("clip").setDescription("The clip to delete").setRequired(true).setAutocomplete(true),
       ),
   )
   .addSubcommand((sub) => sub.setName("voices").setDescription("List the available voices"))
@@ -146,20 +167,52 @@ const data = new SlashCommandBuilder()
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
 const canManage = (member) => hasPermission(member, PermissionFlagsBits.ManageGuild);
 
-function saveToSoundboard(interaction, audioPath, saveAs) {
+// save_as: make the clip and put it on the TTS soundboard without playing it
+async function saveClip(interaction, parsed, saveAs) {
+  await interaction.deferReply();
+  let audioPath;
   try {
-    sounds.addSoundFromOpus(interaction.guildId, saveAs, audioPath, { uploadedBy: interaction.user.id });
-    return `\n💾 Saved to the soundboard as **${saveAs}**`;
+    audioPath = await generateSequence(parsed.parts, { maxLength: MAX_SAY_LENGTH + 100 });
   } catch (error) {
-    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") return `\n⚠️ A sound called "${saveAs}" was just added.`;
-    console.error("Error saving TTS to soundboard:", error);
-    return `\n⚠️ Couldn't save it to the soundboard.`;
+    await interaction.editReply(generationProblem(error));
+    return;
   }
+
+  let sound;
+  try {
+    sound = await sounds.addSoundFromOpus(interaction.guildId, saveAs, audioPath, {
+      uploadedBy: interaction.user.id,
+      board: "tts",
+    });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      await interaction.editReply(`A sound called "${saveAs}" was just added. Pick another name.`);
+      return;
+    }
+    console.error("Error saving TTS clip:", error);
+    await interaction.editReply("Made the clip but couldn't save it.");
+    return;
+  }
+
+  // Same button as on the soundboard: plays it in the clicker's voice channel
+  const play = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`sb:play:${sound.id}`).setLabel("Play").setEmoji("▶️").setStyle(ButtonStyle.Secondary),
+  );
+  await interaction.editReply({
+    content: (
+      `${parsed.transcript}\n💾 Saved to the TTS soundboard as **${sound.name}** (\`/tts soundboard\`)` +
+      sfxCredits(parsed.parts)
+    ).slice(0, 2000),
+    components: [play],
+    allowedMentions: { parse: [] },
+  });
 }
 
 async function handleSay(interaction) {
+  const saveAs = interaction.options.getString("save_as")?.trim();
   const voiceChannel = interaction.member?.voice?.channel;
-  if (!voiceChannel) {
+  // Saving doesn't play anything, so it works outside voice too
+  if (!voiceChannel && !saveAs) {
     await interaction.reply(ephemeral("You need to be in a voice channel to use TTS."));
     return;
   }
@@ -180,9 +233,8 @@ async function handleSay(interaction) {
     return;
   }
 
-  const saveAs = interaction.options.getString("save_as")?.trim();
   const saveProblem =
-    saveAs && (sounds.validateSoundName(interaction.guildId, saveAs) || sounds.checkLimit(interaction.guildId));
+    saveAs && (sounds.validateSoundName(interaction.guildId, saveAs) || sounds.checkLimit(interaction.guildId, "tts"));
   if (saveProblem) {
     await interaction.reply(ephemeral(saveProblem));
     return;
@@ -194,6 +246,8 @@ async function handleSay(interaction) {
     return;
   }
 
+  if (saveAs) return saveClip(interaction, parsed, saveAs);
+
   await interaction.deferReply();
   const audioPath = await generateAndPlay(interaction, voiceChannel, parsed.parts, {
     maxLength: MAX_SAY_LENGTH + 100,
@@ -201,10 +255,8 @@ async function handleSay(interaction) {
   if (!audioPath) return;
 
   const playId = recordTts(interaction, { startVoice, text: rawText, audioPath, parts: parsed.parts });
-  let reply = parsed.transcript;
-  if (saveAs) reply += saveToSoundboard(interaction, audioPath, saveAs);
   await interaction.editReply({
-    content: reply.slice(0, 2000),
+    content: (parsed.transcript + sfxCredits(parsed.parts)).slice(0, 2000),
     components: replayRow(playId),
     allowedMentions: { parse: [] },
   });
@@ -319,7 +371,26 @@ async function handleVoices(interaction) {
         name: "🎚️ Play things at the same time",
         value:
           "`[layer] [clapping] clap clap [+] [moaning] ahh ahh [/layer]`\n" +
-          "Any number of tracks; each can have its own voice or soundboard sound",
+          "Any number of tracks; each can have its own voice or soundboard sound\n" +
+          "`[stop]` at the end of a track cuts everything off when that track gets there: " +
+          "`[layer] [long song] [+] [cartman] that's enough [stop] [/layer]`. " +
+          "`[stop 20s]` cuts it off 20 seconds in",
+      },
+      ...(freesound.enabled()
+        ? [
+            {
+              name: "🔊 Sound effects from Freesound",
+              value:
+                "`[sfx dog bark]` plays the best match from freesound.org, without adding it to the soundboard. " +
+                "Find a specific one with `/sfx` and use its number: `[sfx 12345]`",
+            },
+          ]
+        : []),
+      {
+        name: "🔉 Volume",
+        value:
+          "`[volume 0.3]` makes everything after it quieter, until `[/volume]`. " +
+          "In a layer, each track has its own: `[layer] [volume 0.2] [rain] [+] hello [/layer]`",
       },
       {
         name: "🔂 Repeat",
@@ -484,6 +555,16 @@ async function handleAddVoiceModal(interaction) {
   );
 }
 
+async function handleDeleteClip(interaction) {
+  const clip = sounds.getSound(interaction.guildId, interaction.options.getString("clip"));
+  if (clip?.board !== "tts") return interaction.reply(ephemeral("That clip doesn't exist. Pick one from the list."));
+  if (clip.uploadedBy !== interaction.user.id && !canManage(interaction.member)) {
+    return interaction.reply(ephemeral("You can only delete clips you saved."));
+  }
+  sounds.deleteSound(interaction.guildId, clip.id);
+  await interaction.reply(ephemeral(`🗑️ Deleted "${clip.name}" from the TTS soundboard.`));
+}
+
 async function handleRemoveVoice(interaction) {
   const guildId = interaction.guildId;
   const input = interaction.options.getString("voice");
@@ -500,6 +581,17 @@ module.exports = {
   data,
   async autocomplete(interaction) {
     const focused = interaction.options.getFocused(true);
+    if (focused.name === "clip") {
+      const mayDeleteAll = canManage(interaction.member);
+      return interaction.respond(
+        sounds.suggestSounds(
+          interaction.guildId,
+          focused.value,
+          (s) => mayDeleteAll || s.uploadedBy === interaction.user.id,
+          "tts",
+        ),
+      );
+    }
     if (focused.name !== "voice") return interaction.respond([]);
     const sub = interaction.options.getSubcommand();
     if (sub === "remove-voice") {
@@ -529,11 +621,17 @@ module.exports = {
       const saving = sub === "say" && interaction.options.getString("save_as");
       if (!(await requireFeature(interaction, "tts", ...(saving ? ["soundboard"] : [])))) return;
     }
+    // Its buttons play sounds, which takes the soundboard role
+    if (sub === "soundboard" && !(await requireFeature(interaction, "soundboard"))) return;
     switch (sub) {
       case "say":
         return handleSay(interaction);
       case "voice":
         return handleVoice(interaction);
+      case "soundboard":
+        return interaction.reply(renderPage(interaction.guildId, "tts", 1));
+      case "delete":
+        return handleDeleteClip(interaction);
       case "voices":
         return handleVoices(interaction);
       case "add":

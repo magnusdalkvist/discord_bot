@@ -1,5 +1,6 @@
 const { VOICE_ID_RE, findVoice, voiceName, getUserVoice } = require("./ttsVoices");
 const { findSoundByName } = require("./sounds");
+const freesound = require("./freesound");
 const { generateSequence, renderTemplate } = require("./tts");
 
 // Shared parser for TTS "scripts": used by /tts say and by entrance/leave messages.
@@ -24,6 +25,23 @@ const LAYER_BLOCK = /\[\s*layer\s*\]([\s\S]*?)(?:\[\s*\/\s*layer\s*\]|$)/gi;
 const LAYER_SEP = /\[\s*\+\s*\]/;
 // Placeholder left where a layer block was; \u0000 can't be typed in Discord
 const LAYER_REF = /^\u0000layer(\d+)$/;
+// [stop] in a layer track cuts every track of the layer when that track gets there
+const STOP_TAG = /^\[\s*stop\s*\]$/i;
+// [stop 20s] / [stop at 20s] anywhere in a layer cuts it 20 seconds in
+const STOP_AT = /\[\s*stop\s+(?:at\s+)?(\d+(?:[.,]\d+)?)\s*(?:s|sec|secs|seconds?|sek|sekunder)?\s*\]/gi;
+const ANY_STOP = /\[\s*stop(?:\s+(?:at\s+)?\d[^\[\]]*)?\]/i;
+const MAX_STOP_SECONDS = 600;
+// [sfx dog bark] / [sfx: dog bark] / [sfx 12345]: a Freesound sound, fetched when
+// the audio is made (search words or a Freesound id)
+const SFX_TAG = /^\s*sfx\s*(?::\s*|\s+)(.+?)\s*$/i;
+// [volume 0.3] / [vol 30%]: everything after it at that volume, until the next
+// [volume] or [/volume] (back to the volume it started at). Each layer track
+// starts at the volume in effect where the layer is, and changes only its own.
+const VOLUME_TAG = /^\[\s*vol(?:ume)?\s*:?\s*(\d*[.,]?\d+)\s*(%)?\s*\]$/i;
+const VOLUME_CLOSE = /^vol(?:ume)?$/i;
+// Only set when it changes anything
+const withVolume = (part, volume) => (volume === undefined || volume === 1 ? part : { ...part, volume });
+const percent = (volume) => (volume === undefined ? "" : ` (${Math.round(volume * 100)}%)`);
 
 // Every speech/pause/sound part, including the ones inside layers
 const leafParts = (parts) => parts.flatMap((p) => (p.layer ? p.layer.flatMap(leafParts) : [p]));
@@ -78,13 +96,18 @@ function joinSegments(segments) {
 // Turn a run of voice segments into one Fish request
 function buildSpeech(segments) {
   const voiceIds = [...new Set(segments.map((m) => m.voiceId))];
+  // A run has one volume: a [volume] change ends it
+  const volume = segments[0].volume;
   if (voiceIds.length === 1) {
-    return { text: joinSegments(segments), voiceArg: voiceIds[0] };
+    return withVolume({ text: joinSegments(segments), voiceArg: voiceIds[0] }, volume);
   }
-  return {
-    text: segments.map((m) => `<|speaker:${voiceIds.indexOf(m.voiceId)}|>${joinSegments([m])}`).join(""),
-    voiceArg: voiceIds,
-  };
+  return withVolume(
+    {
+      text: segments.map((m) => `<|speaker:${voiceIds.indexOf(m.voiceId)}|>${joinSegments([m])}`).join(""),
+      voiceArg: voiceIds,
+    },
+    volume,
+  );
 }
 
 // Group speech between pauses/splits into Fish requests, one voice per request.
@@ -100,15 +123,21 @@ function groupParts(tokens) {
   };
   for (const t of tokens) {
     if (t.text !== undefined) {
-      if (run.length && run[0].voiceId !== t.voiceId) endRun();
+      if (run.length && (run[0].voiceId !== t.voiceId || run[0].volume !== t.volume)) endRun();
       run.push(t);
       continue;
     }
     endRun();
     if (t.pause !== undefined) parts.push({ pause: Math.round(t.pause * 100) / 100 });
-    if (t.sound) parts.push({ sound: t.sound.file, soundName: t.sound.name });
+    if (t.sound) parts.push(withVolume({ sound: t.sound.file, soundName: t.sound.name }, t.volume));
+    if (t.sfx) parts.push(withVolume({ sfx: t.sfx }, t.volume));
+    if (t.stop) parts.push({ stop: true });
     if (t.layer) {
-      parts.push({ layer: t.layer.map((l) => l.parts), transcripts: t.layer.map((l) => l.transcript) });
+      parts.push({
+        layer: t.layer.map((l) => l.parts),
+        transcripts: t.layer.map((l) => l.transcript),
+        ...(t.stopAt !== undefined && { stopAt: t.stopAt }),
+      });
     }
     if (t.repeat) {
       const body = groupParts(t.body);
@@ -133,12 +162,17 @@ function formatTranscript(parts, guildId) {
       p.repeat
         ? `🔂 *${p.repeat} times:*\n${quote(formatTranscript(p.body, guildId))}`
         : p.layer
-        ? `🎚️ *at the same time:*\n${p.transcripts.map(quote).join("\n> ➕\n")}`
+        ? `🎚️ *at the same time${p.stopAt !== undefined ? `, cut off at ${p.stopAt}s` : ""}:*\n` +
+          p.transcripts.map(quote).join("\n> ➕\n")
+        : p.stop
+        ? "⏹️ *stop everything*"
         : p.pause !== undefined
         ? `⏸️ *${p.pause}s*`
         : p.sound
-        ? `🔊 *${p.soundName}*`
-        : `🗣️ **${[].concat(p.voiceArg).map((id) => voiceName(id, guildId)).join(" & ")}:** ${p.text}`,
+        ? `🔊 *${p.soundName}*${percent(p.volume)}`
+        : p.sfx
+        ? `🔊 *${p.sfx}* (Freesound)${percent(p.volume)}`
+        : `🗣️ **${[].concat(p.voiceArg).map((id) => voiceName(id, guildId)).join(" & ")}${percent(p.volume)}:** ${p.text}`,
     )
     .join("\n");
 }
@@ -151,15 +185,20 @@ function formatTranscript(parts, guildId) {
  *   after every pause and voice switch, and starts/ends exactly at the tags.
  * - Any other bracket (e.g. [whispers], [long pause]) is left in as a Fish cue.
  * - [repeat 3] ... [/repeat] plays everything inside 3 times, every round the same.
+ * - [sfx dog bark] plays a Freesound sound (the best match, or [sfx 12345] by id).
+ * - [volume 0.3] plays everything after it at 30%, until [volume 1] or [/volume].
+ * - [layer] a [+] b [/layer] plays tracks at the same time; [stop] at the end of a
+ *   track cuts all of them when that track gets there, [stop 20s] cuts them 20s in.
  * Voices and [sound] names are the ones of the server `guildId`.
  * Tokens: { voiceId, text, cues } speech, { pause } silence, { split } a request
- * boundary without silence, { repeat, body } with the repeated tokens.
+ * boundary without silence, { repeat, body } with the repeated tokens, { stop }
+ * the end of a layer, { layer, stopAt } with the parsed tracks.
  * @param {string} text
  * @param {string|undefined} startVoiceId
  * @param {{guildId?: string, nested?: boolean}} [opts]
  * @returns {{parts, transcript, tokens} | {error}} parts have the repeats written out
  */
-function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
+function parseVoiceTags(text, startVoiceId, { guildId, nested = false, volume: startLevel = 1 } = {}) {
   // Cut out [layer] ... [/layer] blocks; each track is parsed on its own when
   // its placeholder is reached, so it starts in the voice active at that point
   const layers = [];
@@ -170,12 +209,18 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
   if (/\[\s*\/?\s*layer\s*\]/i.test(text)) {
     return { error: nested ? "Layers can't be inside layers." : "There's a [/layer] without a [layer] before it." };
   }
+  if (!nested && ANY_STOP.test(text)) {
+    return { error: "[stop] only works inside a [layer], to cut off what's playing there." };
+  }
 
   let tokens = [];
   const outer = []; // token lists around the open [repeat]s
   let voiceId = startVoiceId;
+  // The [volume] in effect
+  let level = startLevel;
   let openCues = [];
   let current = { voiceId, text: "" };
+  let stopped = false;
 
   // Cues that get closed somewhere are "wrapping" cues
   const closed = new Set([
@@ -190,11 +235,12 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
       if (
         last?.text !== undefined &&
         last.voiceId === current.voiceId &&
+        last.volume === level &&
         cueTag(last.cues) === cueTag(openCues)
       ) {
         last.text += ` ${t}`;
       } else {
-        tokens.push({ voiceId: current.voiceId, text: t, cues: [...openCues] });
+        tokens.push({ voiceId: current.voiceId, text: t, cues: [...openCues], volume: level });
       }
     }
     current = { voiceId, text: "" };
@@ -223,6 +269,41 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
     // Soundboard sounds by exact name (case-insensitive): [fart]; a voice wins
     const sound = tag && !voice ? findSoundByName(guildId, tag[1]) : null;
 
+    // Only closing cues may follow [stop]: the layer is over at that point
+    if (stopped) {
+      if (!piece.trim() || close) continue;
+      return { error: "[stop] ends the layer, so it has to be the last thing in its track." };
+    }
+    if (tag && STOP_TAG.test(piece)) {
+      flush();
+      if (outer.length) return { error: "[stop] can't be inside a [repeat]." };
+      tokens.push({ stop: true });
+      stopped = true;
+      continue;
+    }
+
+    const volumeTag = tag && piece.match(VOLUME_TAG);
+    if (volumeTag) {
+      flush();
+      const value = Number(volumeTag[1].replace(",", ".")) / (volumeTag[2] ? 100 : 1);
+      if (!(value >= 0 && value <= 1)) return { error: "Volume goes from 0 to 1 (or 0% to 100%), like [volume 0.3]." };
+      level = Math.round(value * 1000) / 1000;
+      continue;
+    }
+    if (close && !close.angle && VOLUME_CLOSE.test(close.name)) {
+      flush();
+      level = startLevel;
+      continue;
+    }
+
+    const sfx = tag && tag[1].match(SFX_TAG);
+    if (sfx) {
+      if (!freesound.enabled()) return { error: "Sound effects from Freesound ([sfx ...]) aren't set up on this bot." };
+      flush();
+      tokens.push({ sfx: sfx[1].replace(/\s+/g, " ").toLowerCase(), volume: level });
+      continue;
+    }
+
     const repeatOpen = tag && piece.match(REPEAT_OPEN);
     if (repeatOpen) {
       flush();
@@ -246,12 +327,24 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
     const layerRef = tag && tag[1].match(LAYER_REF);
     if (layerRef) {
       flush();
-      const tracks = layers[Number(layerRef[1])].split(LAYER_SEP).filter((t) => t.trim());
-      if (tracks.length < 2) return { error: "A [layer] needs at least two tracks split by [+]." };
-      const parsed = tracks.map((t) => parseVoiceTags(t, voiceId, { guildId, nested: true }));
+      let stopAt;
+      const inner = layers[Number(layerRef[1])].replace(STOP_AT, (_, s) => {
+        stopAt = Math.min(stopAt ?? Infinity, Number(s.replace(",", ".")));
+        return " ";
+      });
+      if (stopAt !== undefined && !(stopAt > 0 && stopAt <= MAX_STOP_SECONDS)) {
+        return { error: `[stop 20s] needs a time from 0 to ${MAX_STOP_SECONDS} seconds.` };
+      }
+      const tracks = inner.split(LAYER_SEP).filter((t) => t.trim());
+      // One track is fine when it gets cut off: [layer] [long song] [stop 20s] [/layer]
+      if (tracks.length < (stopAt === undefined ? 2 : 1)) {
+        return { error: "A [layer] needs at least two tracks split by [+]." };
+      }
+      // Each track starts at the volume in effect here and changes only its own
+      const parsed = tracks.map((t) => parseVoiceTags(t, voiceId, { guildId, nested: true, volume: level }));
       const failed = parsed.find((p) => p.error);
       if (failed) return failed;
-      tokens.push({ layer: parsed });
+      tokens.push(stopAt === undefined ? { layer: parsed } : { layer: parsed, stopAt });
       continue;
     }
 
@@ -279,7 +372,7 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
       current = { voiceId, text: "" };
     } else if (sound) {
       flush();
-      tokens.push({ sound });
+      tokens.push({ sound, volume: level });
     } else if (open && openCues.some((c) => cueKey(c) === cueKey(open))) {
       // Already open: it's re-applied automatically, ignore the repeat
     } else if (open && closed.has(cueKey(open))) {
@@ -300,10 +393,12 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
 
   // The limits apply to the whole message as typed, layers and repeats included
   const typed = leafTokens(tokens);
-  if (!typed.some((t) => t.text !== undefined || t.sound)) {
-    return { error: "There's nothing to say." };
+  // In a track, a pause before [stop] is enough: [layer] [song] [+] [5s] [stop] [/layer]
+  const hasStop = typed.some((t) => t.stop);
+  if (!typed.some((t) => t.text !== undefined || t.sound || t.sfx || (hasStop && t.pause !== undefined))) {
+    return { error: hasStop ? "Put something before [stop], like [5s] [stop]." : "There's nothing to say." };
   }
-  if (typed.filter((t) => t.sound).length > MAX_SOUNDS) {
+  if (typed.filter((t) => t.sound || t.sfx).length > MAX_SOUNDS) {
     return { error: `Too many sounds: max ${MAX_SOUNDS} per message.` };
   }
 
@@ -328,6 +423,24 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false } = {}) {
   }
 
   return { parts, transcript: formatTranscript(grouped, guildId), tokens };
+}
+
+/**
+ * Credit line for the Freesound sounds a message used, once it's been made
+ * (their licences ask for it). "" if it used none.
+ */
+function sfxCredits(parts) {
+  const used = [
+    ...new Map(
+      leafParts(parts)
+        .filter((p) => p.sfx)
+        .map((p) => freesound.known(p.sfx))
+        .filter(Boolean)
+        .map((s) => [s.id, s]),
+    ).values(),
+  ];
+  if (!used.length) return "";
+  return `\n-# 🔊 From [Freesound](<https://freesound.org>): ${used.map(freesound.creditLink).join(" · ")}`;
 }
 
 /**
@@ -357,6 +470,7 @@ async function generateScriptAudio(template, member, guildId) {
 module.exports = {
   parseVoiceTags,
   voicesUsed,
+  sfxCredits,
   generateScriptAudio,
   MAX_SCRIPT_LENGTH,
 };

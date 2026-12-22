@@ -70,6 +70,58 @@ test("layers become parallel tracks", () => {
   assert.equal(parts[0].layer[1][0].voiceArg, KYLE);
 });
 
+test("[stop] ends a layer track", () => {
+  const { parts, transcript } = parse("[layer] [fart] [+] [kyle] enough [1s] [stop] [/layer] after");
+  assert.deepEqual(
+    parts[0].layer[1].map((p) => p.stop ?? p.pause ?? p.text),
+    ["enough", 1, true],
+  );
+  assert.equal(parts[0].stopAt, undefined);
+  assert.equal(parts[1].text, "after");
+  assert.match(transcript, /stop everything/);
+  // A pause alone is a timer, and closing cues may follow
+  assert.equal(parse("[layer] [fart] [+] [5s] [stop] [/layer]").parts[0].layer[1][0].pause, 5);
+  assert.ok(!parse("[layer] [fart] [+] [singing] la [stop] [/singing] [/layer]").error);
+});
+
+test("[stop 20s] cuts a layer at a time, even with one track", () => {
+  const { parts, transcript } = parse("[layer] [fart] [stop 2,5s] [/layer]");
+  assert.equal(parts[0].stopAt, 2.5);
+  assert.equal(parts[0].layer.length, 1);
+  assert.match(transcript, /cut off at 2.5s/);
+  assert.equal(parse("[layer] [stop at 30] [fart] [+] hi [stop 20 sec] [/layer]").parts[0].stopAt, 20);
+});
+
+test("[stop] mistakes are explained", () => {
+  assert.match(parse("hi [stop]").error, /inside a \[layer\]/);
+  assert.match(parse("hi [stop 5s]").error, /inside a \[layer\]/);
+  assert.match(parse("[layer] [fart] [+] a [stop] b [/layer]").error, /last thing/);
+  assert.match(parse("[layer] [fart] [+] [stop] [/layer]").error, /before \[stop\]/);
+  assert.match(parse("[layer] [fart] [+] [repeat 2] a [stop] [/repeat] [/layer]").error, /repeat/);
+  assert.match(parse("[layer] [fart] [stop 0s] [/layer]").error, /time from/);
+  // Words that only start with "stop" are still Fish cues
+  assert.equal(parse("[stopping] hi").parts[0].text, "[stopping] hi");
+});
+
+test("[volume] changes everything after it, per layer track", () => {
+  const { parts, transcript } = parse(
+    "a [volume 0.5] b [fart] [volume 0.25] [fart] [/volume] c " +
+      "[vol 50%] [layer] [volume 0.2] [fart] [+] [kyle] d [/layer] e",
+  );
+  const vol = (p) => p.volume ?? 1;
+  assert.deepEqual(
+    parts.map((p) => (p.layer ? p.layer.map((t) => t.map(vol)) : vol(p))),
+    [1, 0.5, 0.5, 0.25, 1, [[0.2], [0.5]], 0.5],
+  );
+  assert.equal(parts[1].text, "b");
+  assert.match(transcript, /Kyle Broflovski \(50%\):\*\* d/);
+  assert.match(parse("[volume 2] a").error, /0 to 1/);
+});
+
+test("[fart 0.5] isn't a volume", () => {
+  assert.equal(parse("[fart 0.5]").parts[0].text, "[fart 0.5]");
+});
+
 test("limits are enforced", () => {
   assert.match(parse("a [1s] b [1s] c [1s] d [1s] e [1s] f [1s] g").error, /Too many pauses/);
   assert.match(parse("[repeat 99] a [/repeat]").error, /1 to 20/);

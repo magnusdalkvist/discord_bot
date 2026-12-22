@@ -63,19 +63,27 @@ const data = new SlashCommandBuilder()
 
 const canManage = (member) => hasPermission(member, PermissionFlagsBits.ManageGuild);
 
-const TITLES = { play: "# Soundboard", fav: "# Your favourites", entrance: "# Select Entrance Sound" };
+const TITLES = {
+  play: "# Soundboard",
+  fav: "# Your favourites",
+  entrance: "# Select Entrance Sound",
+  tts: "# TTS soundboard",
+};
 const EMPTY = {
   play: "No sounds yet. Add one with `/soundboard upload`.",
   fav: "No favourites yet. Add some with `/soundboard favorite`.",
   entrance: "No sounds yet. Add one with `/soundboard upload`.",
+  tts: "Nothing saved yet. Use `/tts say` with `save_as` to save a clip here.",
 };
 
 const soundsFor = (guildId, mode, userId) =>
-  mode === "fav" ? sounds.listFavorites(guildId, userId) : sounds.listSounds(guildId);
+  mode === "fav"
+    ? sounds.listFavorites(guildId, userId)
+    : sounds.listSounds(guildId, mode === "tts" ? "tts" : "sound");
 
 /**
  * A page of sound buttons.
- * @param {"play"|"fav"|"entrance"} mode - fav: the favourites of `userId`
+ * @param {"play"|"fav"|"entrance"|"tts"} mode - fav: the favourites of `userId`; tts: saved TTS clips
  */
 function renderPage(guildId, mode, page = 1, userId = null) {
   const all = soundsFor(guildId, mode, userId);
@@ -264,7 +272,7 @@ function playFor(interaction, sound) {
 }
 
 const pickRandom = (list) => list[Math.floor(Math.random() * list.length)];
-const MODES = ["play", "fav", "entrance"];
+const MODES = ["play", "fav", "entrance", "tts"];
 
 // Buttons: sb:play:<id>, sb:entrance:<id>, sb:random:<mode>, sb:page:<mode>:<page>:<which>
 async function handleButton(interaction, [action, arg, page]) {
@@ -278,7 +286,7 @@ async function handleButton(interaction, [action, arg, page]) {
   if (!(await requireFeature(interaction, "soundboard"))) return;
 
   if (action === "random") {
-    const sound = pickRandom(soundsFor(guildId, arg === "fav" ? "fav" : "play", interaction.user.id));
+    const sound = pickRandom(soundsFor(guildId, ["fav", "tts"].includes(arg) ? arg : "play", interaction.user.id));
     if (!sound) return interaction.reply(ephemeral("There are no sounds to pick from."));
     const problem = playFor(interaction, sound);
     // The name shows in the bot's status; the panel stays as it is
@@ -304,6 +312,8 @@ async function handleButton(interaction, [action, arg, page]) {
 
 module.exports = {
   data,
+  // /tts soundboard shows the TTS board with the same buttons
+  renderPage,
   async autocomplete(interaction) {
     const { guildId, user, member } = interaction;
     const query = interaction.options.getFocused();

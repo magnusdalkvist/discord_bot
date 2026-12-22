@@ -3,6 +3,7 @@ const path = require("node:path");
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require("discord.js");
 const { playSound, VoiceError } = require("./voiceManager");
 const { generateSequence, checkCooldown, CACHE_DIR } = require("./tts");
+const { SfxError } = require("./freesound");
 const { parseVoiceTags, voicesUsed, MAX_SCRIPT_LENGTH } = require("./ttsScript");
 const { lookupVoiceId, resolveVoiceInput, getUserVoice, voiceName } = require("./ttsVoices");
 const { recordPlay, getPlay } = require("./activity");
@@ -51,6 +52,14 @@ async function resolveVoices(interaction, voiceInput, rawText) {
   return startVoice;
 }
 
+/** What to tell the person when making the audio failed */
+function generationProblem(error) {
+  // A Freesound problem says what's wrong ([sfx] found nothing, limit used up, ...)
+  if (error instanceof SfxError) return `⚠️ ${error.message}`;
+  console.error("TTS generation error:", error);
+  return "Couldn't generate speech right now. Try again later.";
+}
+
 /**
  * Generate + play in the member's voice channel. The interaction must be deferred.
  * @returns {Promise<string|null>} the audio file on success (errors are reported via editReply)
@@ -60,8 +69,7 @@ async function generateAndPlay(interaction, voiceChannel, parts, opts) {
   try {
     audioPath = await generateSequence(parts, opts);
   } catch (error) {
-    console.error("TTS generation error:", error);
-    await interaction.editReply("Couldn't generate speech right now. Try again later.");
+    await interaction.editReply(generationProblem(error));
     return null;
   }
 
@@ -149,4 +157,4 @@ async function handleReplay(interaction, [playId]) {
   return interaction.deferUpdate();
 }
 
-module.exports = { resolveVoices, generateAndPlay, recordTts, replayRow, handleReplay };
+module.exports = { resolveVoices, generateAndPlay, generationProblem, recordTts, replayRow, handleReplay };

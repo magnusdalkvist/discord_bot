@@ -41,6 +41,15 @@ function parseDuration(stderr) {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
 }
 
+/** Length of one of our own audio files in seconds (copies the stream, so it doesn't decode). */
+async function audioSeconds(file) {
+  const seconds = parseDuration(
+    await runFfmpeg(["-loglevel", "info", "-nostats", "-i", file, "-map", "0:a", "-c", "copy", "-f", "null", "-"]),
+  );
+  if (seconds == null) throw new Error(`Couldn't read the length of ${file}`);
+  return seconds;
+}
+
 /**
  * Convert any audio (or the audio of a video) to Ogg/Opus.
  * @param {string} input
@@ -58,4 +67,4 @@ async function toOpus(input, output, { maxSeconds, filters } = {}) {
   return { inputSeconds, seconds };
 }
 
-module.exports = { runFfmpeg, parseDuration, toOpus, OPUS_OUTPUT, SAMPLE_RATE };
+module.exports = { runFfmpeg, parseDuration, audioSeconds, toOpus, OPUS_OUTPUT, SAMPLE_RATE };

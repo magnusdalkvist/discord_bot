@@ -167,7 +167,12 @@ async function fire(client, schedule) {
       console.warn(`Scheduled TTS ${schedule.id} can't be read anymore: ${parsed.error}`);
       return;
     }
-    file = await generateSequence(parsed.parts, { maxLength: MAX_SCRIPT_LENGTH + 100 });
+    try {
+      file = await generateSequence(parsed.parts, { maxLength: MAX_SCRIPT_LENGTH + 100 });
+    } catch (error) {
+      console.error(`Scheduled TTS ${schedule.id} couldn't be made:`, error.message);
+      return;
+    }
   }
 
   // Picked again: people may have moved while TTS was generating

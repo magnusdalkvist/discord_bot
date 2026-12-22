@@ -88,8 +88,11 @@ Members with **Manage Server** can use `/settings`. So can the bot's owners on e
 | `/soundboard delete` | Delete a sound you uploaded (members with Manage Server can delete any) |
 | `/soundboard favorite` / `/soundboard favorites` | Star a sound (run it again to unstar it), and show a soundboard with only your favourites |
 | `/soundboard random` | Play a random sound. The soundboard also has a 🎲 button. |
+| `/sfx` | Search [freesound.org](https://freesound.org) and play a sound effect without adding it to the soundboard. The reply has its `[sfx 12345]` tag for TTS. Only there when `FREESOUND_API_KEY` is set. |
 | `/schedule add / list / remove` | Play a sound or TTS message at a time of day: once, daily, on weekdays, on weekends or on one weekday. It plays in the voice channel with the most people, and only if someone is there. |
-| `/tts say` | Say something in your voice channel. `save_as` also saves it to the soundboard. The 🔁 **Replay** button under the message plays it again in your voice channel. |
+| `/tts say` | Say something in your voice channel. The 🔁 **Replay** button under the message plays it again in your voice channel. With `save_as` it isn't played: it's saved to the TTS soundboard instead, with a ▶️ **Play** button. |
+| `/tts soundboard` | Buttons for every saved TTS clip, kept apart from the normal soundboard. Saved clips can also be used as `[name]` tags. |
+| `/tts delete` | Delete a saved TTS clip (your own; members with Manage Server can delete any) |
 | `/tts voice` / `/tts voices` | Pick your voice, list voices and the tags you can use |
 | `/tts add` / `/tts remove-voice` | Add a Fish Audio voice to this server's list, or remove one |
 | `/tts entrance` / `/tts leave` / `/tts clear` | A spoken greeting when you join (replaces your entrance sound) or a message when you leave |
@@ -119,6 +122,9 @@ The bot's status shows **Watching …** during a movie night and otherwise rotat
 - `[voice name]` switches voice, `[2s]` is an exact pause, and `[sound name]` plays a soundboard sound.
 - `[happy]`, `[whispering]`, `[laughing] ha ha` and other descriptions in brackets are emotion and tone cues for Fish.
 - `[repeat 3] ... [/repeat]` repeats, and `[layer] ... [+] ... [/layer]` plays tracks at the same time.
+- `[sfx dog bark]` plays the best match from [freesound.org](https://freesound.org) without adding it to the soundboard, and `[sfx 12345]` a specific Freesound sound (find one with `/sfx`). Needs `FREESOUND_API_KEY`.
+- `[volume 0.3]` plays everything after it (speech and sounds) at 30%, until the next `[volume]` or `[/volume]`. In a layer each track has its own volume: `[layer] [volume 0.2] [sfx rain] [+] [narrator] It was a dark night [stop] [/layer]`.
+- In a layer, `[stop]` at the end of a track cuts off all its tracks when that track gets there, and `[stop 20s]` cuts them off 20 seconds in. Handy for long background sounds: `[layer] [rain] [+] [narrator] And then it stopped. [stop] [/layer]`.
 
 Each server starts with no voices: add them with `/tts add` and a voice ID from [fish.audio](https://fish.audio/discovery). Users without a voice get `FISH_VOICE_ID`, or Fish's default voice.
 
@@ -131,6 +137,8 @@ Settings that apply to the whole installation are in `.env` (see [`example.env`]
 | `TOKEN`, `CLIENT_ID` | Required, from the developer portal |
 | `FISH_API_KEY` | Turns on text-to-speech. TTS uses your Fish Audio credits on every server the bot is in. |
 | `FISH_MODEL`, `FISH_VOICE_ID`, `TTS_BOOST_DB` | TTS model, default voice and extra loudness |
+| `FREESOUND_API_KEY` | Turns on `[sfx ...]` and `/sfx` ([free key](https://freesound.org/apiv2/apply), non-commercial use only). The bot stays under Freesound's limits of 60 requests a minute and 2000 a day, and keeps every sound it has used, so playing one again costs nothing. |
+| `FREESOUND_MAX_SECONDS` | Longest Freesound sound to use (default 120) |
 | `TMDB_API_KEY` | Turns on movie nights ([free key](https://www.themoviedb.org/settings/api)) |
 | `SOUND_MAX_SECONDS`, `SOUND_MAX_MB`, `SOUND_LIMIT_PER_GUILD` | Soundboard upload limits |
 | `BOT_OWNER_IDS` | Extra users who may use `/settings` on every server (the application's owner always can) |
@@ -143,6 +151,7 @@ Everything lives in `data/`:
 
 - `data/bot.db`: SQLite database with settings, sounds, voices, entrances, subscriptions, movie nights, schedules and the activity log
 - `data/sounds/<server id>/`: soundboard audio
+- `data/freesound/`: Freesound sounds the bot has used (fetched again if deleted)
 - `data/tts-cache/`: generated speech. It's safe to delete and is pruned automatically at 1 GB.
 
 To back up, copy `data/` while the bot is stopped, or use `sqlite3 data/bot.db ".backup backup.db"` plus `data/sounds/`.

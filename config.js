@@ -33,6 +33,11 @@ module.exports = {
   // until a server sets its own with /settings timezone
   defaultTimezone: process.env.TIMEZONE || "UTC",
 
+  // Sound effects from freesound.org (optional): [sfx dog bark] in TTS and /sfx
+  freesoundApiKey: process.env.FREESOUND_API_KEY || undefined,
+  // Longest Freesound sound to use (long ones can be cut with [stop] in a layer)
+  freesoundMaxSeconds: number(process.env.FREESOUND_MAX_SECONDS, 120),
+
   // Movie night (optional)
   tmdbApiKey: process.env.TMDB_API_KEY,
 

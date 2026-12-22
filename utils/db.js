@@ -209,6 +209,32 @@ const MIGRATIONS = [
   );
   CREATE INDEX play_voices_by_time ON play_voices (guild_id, created_at);
   `,
+
+  // 6: clips saved from /tts say get their own board. Until now they were the
+  // only sounds stored without a duration, so that's how the old ones are found.
+  `
+  ALTER TABLE sounds ADD COLUMN board TEXT NOT NULL DEFAULT 'sound';
+  UPDATE sounds SET board = 'tts' WHERE duration IS NULL;
+  `,
+
+  // 7: Freesound sound effects ([sfx dog bark], /sfx), shared by all servers.
+  // The audio is in data/freesound/<id>.ogg; a search keeps its first pick.
+  `
+  CREATE TABLE freesound_sounds (
+    id INTEGER PRIMARY KEY, -- Freesound's own id
+    name TEXT NOT NULL,
+    username TEXT NOT NULL,
+    license TEXT NOT NULL,
+    url TEXT NOT NULL,
+    duration REAL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE freesound_queries (
+    query TEXT PRIMARY KEY,
+    sound_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 function migrate() {

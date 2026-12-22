@@ -2,7 +2,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { fishApiKey, fishModel, fishVoiceId, ttsBoostDb, dataDir } = require("../config");
-const { runFfmpeg, OPUS_OUTPUT, SAMPLE_RATE } = require("./audio");
+const { runFfmpeg, audioSeconds, OPUS_OUTPUT, SAMPLE_RATE } = require("./audio");
+const freesound = require("./freesound");
 
 const CACHE_DIR = path.join(dataDir, "tts-cache");
 // Room for previews from the website without pushing out entrance/leave clips
@@ -14,6 +15,8 @@ const COOLDOWN_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 90_000;
 // Longest sequence (repeated songs add up fast); the rest is cut off
 const MAX_SEQUENCE_SECONDS = 600;
+// Fade at a [stop] cut, so a sound cut mid-wave doesn't click
+const STOP_FADE_SECONDS = 0.05;
 // Bump when the audio format or processing changes, so old clips aren't reused
 const CACHE_VERSION = "opus1";
 
@@ -163,27 +166,33 @@ async function mapLimit(items, limit, fn) {
   return results;
 }
 
-const resampleFilter = (idx) =>
-  `[${idx}:a]aresample=${SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo[a${idx}]`;
+// Input idx as [a<idx>], at `volume` (0-1) if given
+const resampleFilter = (idx, volume) =>
+  `[${idx}:a]aresample=${SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo` +
+  `${volume === undefined ? "" : `,volume=${volume}`}[a${idx}]`;
 
 /**
  * Generate a sequence of speech, exact-length silences and sound files as one file.
- * @param {Array<{text: string, voiceArg: string|string[]} | {pause: number} | {sound: string} | {layer: Array}>} parts
- *   `sound` is a path to an existing audio file (e.g. a soundboard sound)
+ * @param {Array<{text: string, voiceArg: string|string[]} | {pause: number} | {sound: string} | {sfx: string} | {layer: Array}>} parts
+ *   `sound` is a path to an existing audio file (e.g. a soundboard sound), `sfx` a Freesound search or id
  * @param {Object} [opts] - passed to generateTts (e.g. maxLength)
  * @returns {Promise<string>} Path to the Ogg/Opus file
  */
 async function generateSequence(parts, opts) {
+  // [sfx ...] sounds are looked up and downloaded now (throws freesound.SfxError)
+  if (parts.some((p) => p.sfx)) {
+    parts = await Promise.all(
+      parts.map(async (p) => (p.sfx ? { sound: (await freesound.resolve(p.sfx)).file, volume: p.volume } : p)),
+    );
+  }
   // [layer] tracks become one mixed file first, then sit in the sequence like a sound
   if (parts.some((p) => p.layer)) {
     parts = await Promise.all(
-      parts.map(async (p) =>
-        p.layer ? { sound: await mixFiles(await Promise.all(p.layer.map((t) => generateSequence(t, opts)))) } : p,
-      ),
+      parts.map(async (p) => (p.layer ? { sound: await mixLayer(p, opts) } : p)),
     );
   }
   const speech = parts.filter((p) => p.text !== undefined);
-  if (parts.length === 1 && speech.length === 1) {
+  if (parts.length === 1 && speech.length === 1 && speech[0].volume === undefined) {
     return generateTts(speech[0].text, speech[0].voiceArg, opts);
   }
 
@@ -196,10 +205,10 @@ async function generateSequence(parts, opts) {
   for (const p of parts) {
     if (p.pause) order.push({ pause: p.pause });
     // Sound files never change (a new upload gets a new id), so the path is enough
-    else if (p.sound) order.push({ file: p.sound });
-    else order.push({ file: files[i++] });
+    else if (p.sound) order.push(p.volume === undefined ? { file: p.sound } : { file: p.sound, volume: p.volume });
+    else order.push(p.volume === undefined ? { file: files[i++] } : { file: files[i++], volume: p.volume });
   }
-  if (order.length === 1 && order[0].file) return order[0].file;
+  if (order.length === 1 && order[0].file && order[0].volume === undefined) return order[0].file;
 
   const args = ["-loglevel", "error"];
   const filters = [];
@@ -209,7 +218,7 @@ async function generateSequence(parts, opts) {
     } else {
       args.push("-i", item.file);
     }
-    filters.push(resampleFilter(idx));
+    filters.push(resampleFilter(idx, item.volume));
   });
   const inputs = order.map((_, idx) => `[a${idx}]`).join("");
   filters.push(`${inputs}concat=n=${order.length}:v=0:a=1[out]`);
@@ -220,23 +229,63 @@ async function generateSequence(parts, opts) {
 }
 
 /**
+ * Mix the tracks of a [layer]. A track ending in [stop] cuts all of them when it
+ * gets there, and `stopAt` ([stop 20s]) cuts them that many seconds in; the
+ * earliest cut wins.
+ * @param {{layer: Array<Array>, stopAt?: number}} part
+ */
+async function mixLayer({ layer, stopAt }, opts) {
+  const tracks = await Promise.all(
+    layer.map(async (track) => {
+      const file = await generateSequence(
+        track.filter((p) => !p.stop),
+        opts,
+      );
+      return { file, stopsAt: track.some((p) => p.stop) ? await audioSeconds(file) : undefined };
+    }),
+  );
+  const cuts = [stopAt, ...tracks.map((t) => t.stopsAt)].filter((s) => s !== undefined);
+  return mixFiles(
+    tracks.map((t) => t.file),
+    cuts.length ? Math.min(...cuts) : undefined,
+  );
+}
+
+/**
+ * A copy of an audio file at a volume from 0 to 1 (cached); the file itself at 1.
+ * @returns {Promise<string>}
+ */
+function atVolume(file, volume) {
+  if (volume === undefined || volume === null || volume === 1) return Promise.resolve(file);
+  const args = ["-loglevel", "error", "-i", file, "-filter_complex", `${resampleFilter(0, volume)}`, "-map", "[a0]"];
+  args.push(...OPUS_OUTPUT, "-y");
+  return buildCached(cachePath(hash([CACHE_VERSION, "volume", file, volume])), (tmp) => runFfmpeg([...args, tmp]));
+}
+
+/**
  * Play audio files on top of each other (as long as the longest one) as one file.
  * @param {string[]} files
+ * @param {number} [cut] - seconds after which everything stops (with a short fade)
  * @returns {Promise<string>} Path to the mixed Ogg/Opus file (cached)
  */
-async function mixFiles(files) {
+async function mixFiles(files, cut) {
   const args = ["-loglevel", "error"];
   const filters = files.map((f, idx) => {
     args.push("-i", f);
     return resampleFilter(idx);
   });
   // No volume drop per track (normalize=0); the limiter keeps the sum from clipping
+  const stop =
+    cut === undefined
+      ? ""
+      : `atrim=end=${cut},afade=t=out:st=${Math.max(0, cut - STOP_FADE_SECONDS)}:d=${STOP_FADE_SECONDS},`;
   filters.push(
     `${files.map((_, idx) => `[a${idx}]`).join("")}amix=inputs=${files.length}:duration=longest:normalize=0,` +
-      "alimiter=limit=0.89:attack=1:release=50:level=false[out]",
+      `${stop}alimiter=limit=0.89:attack=1:release=50:level=false[out]`,
   );
   args.push("-filter_complex", filters.join(";"), "-map", "[out]", ...OPUS_OUTPUT, "-y");
-  return buildCached(cachePath(hash([CACHE_VERSION, "mix", files])), (tmp) => runFfmpeg([...args, tmp]));
+  const key = cut === undefined ? [CACHE_VERSION, "mix", files] : [CACHE_VERSION, "mix", files, cut];
+  return buildCached(cachePath(hash(key)), (tmp) => runFfmpeg([...args, tmp]));
 }
 
 /**
@@ -289,6 +338,7 @@ function checkCooldown(userId) {
 module.exports = {
   generateTts,
   generateSequence,
+  atVolume,
   cleanText,
   renderTemplate,
   checkCooldown,
