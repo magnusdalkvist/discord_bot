@@ -122,8 +122,23 @@ test("[fart 0.5] isn't a volume", () => {
   assert.equal(parse("[fart 0.5]").parts[0].text, "[fart 0.5]");
 });
 
+test("only spoken words count towards the text limit", () => {
+  const words = "a".repeat(1995);
+  // Voices, cues left for Fish, pauses and sounds
+  const tags = "[cartman] [laughing] [fart] [kyle] [1s] ".repeat(40);
+  assert.ok(!parse(`${tags} ${words}`).error);
+  assert.ok(!parse(`[singing] <whisper>${words}</whisper> [/singing]`).error);
+  assert.match(parse(`${tags} ${words} [kyle] and more`).error, /2004 characters are spoken/);
+  // Text inside a repeat is made once, so it counts once
+  assert.ok(!parse(`[repeat 20] ${words} [/repeat]`).error);
+});
+
+test("no limit on sounds and pauses", () => {
+  assert.ok(!parse("a [1s] b [1s] c [1s] d [1s] e [1s] f [1s] g").error);
+  assert.ok(!parse("[fart] [1s] ".repeat(30)).error);
+});
+
 test("limits are enforced", () => {
-  assert.match(parse("a [1s] b [1s] c [1s] d [1s] e [1s] f [1s] g").error, /Too many pauses/);
   assert.match(parse("[repeat 99] a [/repeat]").error, /1 to 20/);
   assert.match(parse("a [11s] b").error, /at most 10 seconds/);
   assert.match(parse("[2s]").error, /nothing to say/);

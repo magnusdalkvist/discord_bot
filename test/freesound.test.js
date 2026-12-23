@@ -51,15 +51,16 @@ test.before(async () => {
 
 const apiCalls = () => calls.filter((u) => u.includes("/apiv2/")).length;
 
-test("[sfx] tags parse to Freesound parts and count as sounds", () => {
+test("[sfx] tags parse to Freesound parts", () => {
   const { parts, transcript } = parseVoiceTags("hi [sfx: Dog  Bark] [sfx 123]", undefined, { guildId: "g1" });
   assert.deepEqual(parts.slice(1), [{ sfx: "dog bark" }, { sfx: "123" }]);
   assert.match(transcript, /dog bark\* \(Freesound\)/);
   assert.deepEqual(parseVoiceTags("[volume 0.3] [sfx Dog Bark]", undefined, { guildId: "g1" }).parts, [
     { sfx: "dog bark", volume: 0.3 },
   ]);
+  // No limit on how many
   const many = "[sfx a] [sfx b] [sfx c] [sfx d] [sfx e] [sfx f]";
-  assert.match(parseVoiceTags(many, undefined, { guildId: "g1" }).error, /Too many sounds/);
+  assert.equal(parseVoiceTags(many, undefined, { guildId: "g1" }).parts.length, 6);
 });
 
 test("a search is fetched once, then remembered", async () => {

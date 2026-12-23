@@ -396,7 +396,7 @@ async function handleVoices(interaction) {
         name: "🔂 Repeat",
         value:
           "`[repeat 3] [fart] [0.5s] [/repeat]`\n" +
-          "Up to 20 times. What's inside only counts once towards the pause and sound limits",
+          "Up to 20 times. What's inside is only made once",
       },
     )
     .setFooter({ text: "{name} = your name" });

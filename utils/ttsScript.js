@@ -5,18 +5,19 @@ const { generateSequence, renderTemplate } = require("./tts");
 
 // Shared parser for TTS "scripts": used by /tts say and by entrance/leave messages.
 
-// Max typed length, including [voice] tags
-const MAX_SCRIPT_LENGTH = 500;
-const MAX_PAUSES = 5;
+// Max typed length, tags included: Discord's own limit for a command option
+const MAX_SCRIPT_LENGTH = 6000;
+// Max spoken text: only the words count, not [tags] or <tags>
+const MAX_SPOKEN_LENGTH = 2000;
 const MAX_PAUSE_SECONDS = 10;
-// Separate Fish requests per message (pauses and wrapped cues split requests)
-const MAX_PIECES = 20;
-// Soundboard sounds inserted with [sound name]
-const MAX_SOUNDS = 5;
+// Separate Fish requests per message (pauses and wrapped cues split requests).
+// There's no limit on the number of sounds and pauses; this and MAX_PLAYED_PARTS
+// keep a message from turning into hundreds of requests or ffmpeg inputs.
+const MAX_PIECES = 50;
 // [repeat 3] ... [/repeat]: the pause/sound/piece limits count what's typed once
 // (each round replays the same clips), these cap what comes out of the repeats
 const MAX_REPEAT = 20;
-const MAX_PLAYED_PARTS = 100;
+const MAX_PLAYED_PARTS = 200;
 // [repeat 3], [repeat x3], [repeat 3 times]; a missing [/repeat] closes at the end
 const REPEAT_OPEN = /^\[\s*repeat\s*(?:x\s*)?(\d+)?\s*(?:x|times)?\s*\]$/i;
 const REPEAT_CLOSE = /^\[\s*\/\s*repeat(?:\s+\d+)?\s*\]$/i;
@@ -45,6 +46,9 @@ const percent = (volume) => (volume === undefined ? "" : ` (${Math.round(volume 
 
 // Every speech/pause/sound part, including the ones inside layers
 const leafParts = (parts) => parts.flatMap((p) => (p.layer ? p.layer.flatMap(leafParts) : [p]));
+// The words of a speech token, without the cues left in it for Fish ([laughing] ha)
+const spokenText = (text) => text.replace(/\[[^\[\]]*\]|<[^<>]*>/g, " ").replace(/\s+/g, " ").trim();
+
 // Every token as typed, including the ones inside layers and repeats (once each)
 const leafTokens = (tokens) =>
   tokens.flatMap((t) =>
@@ -398,12 +402,12 @@ function parseVoiceTags(text, startVoiceId, { guildId, nested = false, volume: s
   if (!typed.some((t) => t.text !== undefined || t.sound || t.sfx || (hasStop && t.pause !== undefined))) {
     return { error: hasStop ? "Put something before [stop], like [5s] [stop]." : "There's nothing to say." };
   }
-  if (typed.filter((t) => t.sound || t.sfx).length > MAX_SOUNDS) {
-    return { error: `Too many sounds: max ${MAX_SOUNDS} per message.` };
+  const spoken = typed.reduce((n, t) => n + (t.text !== undefined ? spokenText(t.text).length : 0), 0);
+  if (spoken > MAX_SPOKEN_LENGTH) {
+    return { error: `Too much text: ${spoken} characters are spoken, the max is ${MAX_SPOKEN_LENGTH}. Tags don't count.` };
   }
 
   const pauses = typed.filter((t) => t.pause !== undefined);
-  if (pauses.length > MAX_PAUSES) return { error: `Too many pauses: max ${MAX_PAUSES} per message.` };
   if (pauses.some((t) => t.pause > MAX_PAUSE_SECONDS)) {
     return { error: `Pauses can be at most ${MAX_PAUSE_SECONDS} seconds.` };
   }
@@ -473,4 +477,6 @@ module.exports = {
   sfxCredits,
   generateScriptAudio,
   MAX_SCRIPT_LENGTH,
+  MAX_SPOKEN_LENGTH,
+  spokenText,
 };
